@@ -214,12 +214,15 @@ async function resolveInnerTubeWithClient(videoId, { userAgent, client }) {
   };
 }
 
-async function resolveInnerTube(videoId) {
+async function resolveInnerTube(videoId, log = null) {
   let lastErr = null;
   for (const cfg of INNERTUBE_CLIENTS) {
     try {
-      return await resolveInnerTubeWithClient(videoId, cfg);
+      const result = await resolveInnerTubeWithClient(videoId, cfg);
+      if (log) log.push({ stage: "innertube", client: cfg.client.clientName, ok: true });
+      return result;
     } catch (e) {
+      if (log) log.push({ stage: "innertube", client: cfg.client.clientName, ok: false, error: String(e?.message || e) });
       lastErr = e;
     }
   }
@@ -227,25 +230,29 @@ async function resolveInnerTube(videoId) {
 }
 
 // 3. 動画メタデータ & 音源の統合解決
-async function resolveVideoInfo(videoId) {
+async function resolveVideoInfo(videoId, log = null) {
   let lastErr = null;
 
   // 第1優先: Savetube (MP3 320kbps 直接リンク)
   try {
-    return await resolveSavetube(videoId);
+    const result = await resolveSavetube(videoId);
+    if (log) log.push({ stage: "savetube", ok: true });
+    return result;
   } catch (e) {
+    if (log) log.push({ stage: "savetube", ok: false, error: String(e?.message || e) });
     lastErr = e;
   }
 
-  // 第2優先: InnerTube ANDROID_VR クライアント (暗号化不要の直接音声ストリーム)
+  // 第2優先: InnerTube クライアント (暗号化不要の直接音声ストリーム)
   try {
-    return await resolveInnerTube(videoId);
+    return await resolveInnerTube(videoId, log);
   } catch (e) {
     lastErr = e;
   }
 
   // 第3優先: Invidious インスタンス群
   for (const inst of INVIDIOUS_INSTANCES) {
+    const host = inst.replace(/^https?:\/\//, "");
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 5000);
@@ -254,9 +261,16 @@ async function resolveVideoInfo(videoId) {
         headers: { Accept: "application/json" },
       });
       clearTimeout(t);
-      if (!res.ok) continue;
+      if (!res.ok) {
+        if (log) log.push({ stage: "invidious", host, ok: false, error: `http_${res.status}` });
+        continue;
+      }
       const data = await res.json();
-      if (!data || !data.title) continue;
+      if (!data || !data.title) {
+        if (log) log.push({ stage: "invidious", host, ok: false, error: "no_title" });
+        continue;
+      }
+      if (log) log.push({ stage: "invidious", host, ok: true });
 
       let thumbUrl = null;
       if (Array.isArray(data.videoThumbnails)) {
@@ -279,6 +293,7 @@ async function resolveVideoInfo(videoId) {
         source: "invidious",
       };
     } catch (e) {
+      if (log) log.push({ stage: "invidious", host, ok: false, error: String(e?.message || e) });
       lastErr = e;
     }
   }
@@ -291,6 +306,7 @@ async function resolveVideoInfo(videoId) {
     if (oRes.ok) {
       const oData = await oRes.json();
       if (oData && oData.title) {
+        if (log) log.push({ stage: "noembed", ok: true });
         return {
           videoId,
           title: oData.title || "",
@@ -431,8 +447,11 @@ export default async function handler(req) {
   }
 
   try {
-    const info = await resolveVideoInfo(id);
-    return new Response(JSON.stringify(info), {
+    const stageLog = [];
+    const info = await resolveVideoInfo(id, stageLog);
+    // debug=1 のときだけ段ごとの成否を返す (通常応答は無変更)
+    const payload = url.searchParams.get("debug") === "1" ? { ...info, debugStageLog: stageLog } : info;
+    return new Response(JSON.stringify(payload), {
       status: 200,
       headers: {
         "Content-Type": "application/json",

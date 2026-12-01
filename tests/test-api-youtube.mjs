@@ -68,6 +68,18 @@ async function test() {
   ok(apiCode2.includes('"https://yt.chocolatemoo53.com"'), "verified Invidious instance should be listed");
   console.log("  ✓ live Invidious instance test passed, audio formats:", invAudio.length);
 
+  // 7. debug=1 のときだけ段別ログ (debugStageLog) が返り、通常応答には含まれないこと
+  const dbgRes = await handler(new Request("http://localhost/api/youtube?action=info&id=dQw4w9WgXcQ&debug=1"));
+  strictEqual(dbgRes.status, 200);
+  const dbgData = await dbgRes.json();
+  ok(Array.isArray(dbgData.debugStageLog), "debugStageLog should be present with debug=1");
+  ok(dbgData.debugStageLog.some((e) => e.stage === "savetube"), "stage log should include savetube");
+  ok(dbgData.debugStageLog.some((e) => e.stage === "innertube" && e.ok), "stage log should include a successful innertube entry");
+  const plainRes = await handler(new Request("http://localhost/api/youtube?action=info&id=dQw4w9WgXcQ"));
+  const plainData = await plainRes.json();
+  strictEqual(plainData.debugStageLog, undefined, "debugStageLog must not appear without debug=1");
+  console.log("  ✓ debug stage log test passed, entries:", dbgData.debugStageLog.length);
+
   console.log("All api/youtube.js tests passed! ✓");
 }
 
