@@ -12,6 +12,10 @@ export const config = {
 };
 
 const INVIDIOUS_INSTANCES = [
+  // 2026-12 実測: api.invidious.io 上で API 有効な唯一のインスタンス。
+  // Vercel の出口 IP が InnerTube で弾かれる音楽系動画でも解決できた。
+  // 個人運営のため突然死しうる (その場合はこのリストを更新すること)。
+  "https://yt.chocolatemoo53.com",
   "https://invidious.f5.si",
   "https://inv.nadeko.net",
   "https://invidious.nerdvpn.de",

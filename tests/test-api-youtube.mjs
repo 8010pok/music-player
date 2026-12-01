@@ -54,6 +54,20 @@ async function test() {
   ok(apiCode.includes('clientName: "ANDROID_VR"'), "ANDROID_VR client should remain as a fallback");
   console.log("  ✓ multi-client configuration test passed");
 
+  // 6. Invidious 先頭インスタンスが生きていて、Vercel 出口では InnerTube が
+  //    弾かれる動画でも音源フォーマットを返すこと (2026-12 の命綱の死活監視)
+  const invRes = await fetch("https://yt.chocolatemoo53.com/api/v1/videos/FD2T0nT-Bck", {
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(15000),
+  });
+  strictEqual(invRes.status, 200);
+  const invData = await invRes.json();
+  const invAudio = (invData.adaptiveFormats || []).filter((f) => f.type && f.type.includes("audio") && f.url);
+  ok(invAudio.length > 0, "live Invidious instance should return audio formats");
+  const apiCode2 = fs.readFileSync(path.join(__dirname, "../api/youtube.js"), "utf8");
+  ok(apiCode2.includes('"https://yt.chocolatemoo53.com"'), "verified Invidious instance should be listed");
+  console.log("  ✓ live Invidious instance test passed, audio formats:", invAudio.length);
+
   console.log("All api/youtube.js tests passed! ✓");
 }
 
