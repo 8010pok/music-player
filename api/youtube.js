@@ -150,24 +150,34 @@ async function resolveSavetube(videoId) {
   throw lastErr || new Error("Savetube CDN 解決失敗");
 }
 
-// 2. InnerTube ANDROID_VR クライアントによる直接音声ストリーム解決
-async function resolveInnerTube(videoId) {
+// 2. InnerTube クライアントによる直接音声ストリーム解決
+// ANDROID_VR はデータセンター IP から bot 判定 (LOGIN_REQUIRED) されるように
+// なったため、複数のクライアントを順に試す (2026-12 実測: ANDROID / IOS は
+// ANDROID_VR が弾かれる動画でも直接 URL を返す)。
+const INNERTUBE_CLIENTS = [
+  {
+    userAgent: "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip",
+    client: { clientName: "ANDROID", clientVersion: "20.10.38", androidSdkVersion: 30, hl: "en", gl: "US" },
+  },
+  {
+    userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+    client: { clientName: "IOS", clientVersion: "20.10.4", deviceModel: "iPhone16,2", hl: "en", gl: "US" },
+  },
+  {
+    userAgent: "Mozilla/5.0 (Linux; Android 12; Quest 3) AppleWebKit/537.36",
+    client: { clientName: "ANDROID_VR", clientVersion: "1.61.48", deviceModel: "Quest 3", hl: "en", gl: "US" },
+  },
+];
+
+async function resolveInnerTubeWithClient(videoId, { userAgent, client }) {
   const res = await fetch("https://www.youtube.com/youtubei/v1/player", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "User-Agent": "Mozilla/5.0 (Linux; Android 12; Quest 3) AppleWebKit/537.36",
+      "User-Agent": userAgent,
     },
     body: JSON.stringify({
-      context: {
-        client: {
-          clientName: "ANDROID_VR",
-          clientVersion: "1.61.48",
-          deviceModel: "Quest 3",
-          hl: "en",
-          gl: "US",
-        },
-      },
+      context: { client },
       videoId,
     }),
     signal: AbortSignal.timeout(6000),
@@ -198,6 +208,18 @@ async function resolveInnerTube(videoId) {
     })),
     source: "innertube",
   };
+}
+
+async function resolveInnerTube(videoId) {
+  let lastErr = null;
+  for (const cfg of INNERTUBE_CLIENTS) {
+    try {
+      return await resolveInnerTubeWithClient(videoId, cfg);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error("InnerTube: all clients failed");
 }
 
 // 3. 動画メタデータ & 音源の統合解決

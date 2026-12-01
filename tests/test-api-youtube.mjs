@@ -1,5 +1,10 @@
 import handler from "../api/youtube.js";
 import { strictEqual, ok } from "node:assert";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 async function test() {
   console.log("=== Testing api/youtube.js handler ===");
@@ -30,6 +35,24 @@ async function test() {
   const streamBuf = await streamRes.arrayBuffer();
   strictEqual(streamBuf.byteLength, 1024);
   console.log("  ✓ action=stream test passed, received bytes:", streamBuf.byteLength);
+
+  // 4. ANDROID_VR が bot 判定される動画でも、複数クライアント試行で音源が取れること
+  //    (2026-12 回帰: ANDROID_VR 固定だった頃に取得失敗した実例)
+  const gatedReq = new Request("http://localhost/api/youtube?action=info&id=FD2T0nT-Bck");
+  const gatedRes = await handler(gatedReq);
+  strictEqual(gatedRes.status, 200);
+  const gatedData = await gatedRes.json();
+  ok(gatedData.audioUrl, "audioUrl should be resolved via a non-ANDROID_VR client");
+  strictEqual(gatedData.source, "innertube");
+  console.log("  ✓ multi-client fallback test passed, title:", (gatedData.title || "").slice(0, 30));
+
+  // 5. InnerTube が複数クライアント構成であること (単一クライアントへ戻さない)
+  const apiCode = fs.readFileSync(path.join(__dirname, "../api/youtube.js"), "utf8");
+  ok(apiCode.includes("INNERTUBE_CLIENTS"), "INNERTUBE_CLIENTS table should exist");
+  ok(apiCode.includes('clientName: "ANDROID"'), "ANDROID client should be configured");
+  ok(apiCode.includes('clientName: "IOS"'), "IOS client should be configured");
+  ok(apiCode.includes('clientName: "ANDROID_VR"'), "ANDROID_VR client should remain as a fallback");
+  console.log("  ✓ multi-client configuration test passed");
 
   console.log("All api/youtube.js tests passed! ✓");
 }
