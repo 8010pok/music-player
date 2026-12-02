@@ -38,6 +38,7 @@ function ok(cond, msg) {
   ok(viewCode.includes("ListenBrainz 連携"), "settings view has ListenBrainz section");
   ok(viewCode.includes('id="lb-token-input"') && viewCode.includes('id="btn-lb-connect"'), "settings view has token input + connect button");
   ok(viewCode.includes('id="btn-lb-disconnect"'), "settings view has disconnect button");
+  ok(viewCode.includes("getLastLbDiag"), "settings view shows the last-submit diagnostics");
 }
 
 // ---- 環境スタブ (モジュール import 前に設置) -----------------------------
@@ -123,6 +124,8 @@ const track = {
   const body = JSON.parse(submits[0].init.body);
   ok(body.listen_type === "single", "scrobble listen_type is single");
   ok(body.payload[0].listened_at === Math.floor(startedAtMs / 1000), "listened_at is the playback START time (seconds)");
+  const diagOk = lb.getLastLbDiag();
+  ok(diagOk && diagOk.result === "ok" && diagOk.kind === "single", "diagnostics record the successful scrobble");
 }
 
 // ---- 送信しないケース -------------------------------------------------------
@@ -131,6 +134,8 @@ const track = {
   await lb.sendLbNowPlaying({ id: "x", title: "No Artist", artist: "" });
   await lb.sendLbScrobble({ id: "y", title: "", artist: "SiM" }, Date.now());
   ok(fetchCalls.filter((c) => c.url.includes("/submit-listens")).length === 0, "tracks missing artist/title are not sent");
+  const diagMeta = lb.getLastLbDiag();
+  ok(diagMeta && diagMeta.result === "no_metadata" && diagMeta.hasTitle === false, "diagnostics record no_metadata with field presence");
 
   await lb.disconnectListenBrainz();
   ok(!(await lb.getLbToken()), "disconnect clears the token");
@@ -139,6 +144,8 @@ const track = {
   await lb.sendLbNowPlaying(track);
   await lb.sendLbScrobble(track, Date.now());
   ok(fetchCalls.filter((c) => c.url.includes("/submit-listens")).length === 0, "nothing is sent after disconnect");
+  const diagToken = lb.getLastLbDiag();
+  ok(diagToken && diagToken.result === "no_token", "diagnostics record no_token after disconnect");
 }
 
 console.log(`\ntest-listenbrainz-submit: ${passed}/${total} passed`);

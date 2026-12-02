@@ -18,7 +18,7 @@ import { APP_VERSION, CACHE_VERSION } from "../version.js";
 import { appState } from "../state.js";
 import { getPublic, setPublic, getSecret, classifyAuth } from "../store/settings.js";
 import { prepareAuthorization, completeAuthorization, setReadOnlyKey, signOut, checkReadOnlyKey, verifySession, getAuth } from "../lastfm/auth.js";
-import { connectListenBrainz, disconnectListenBrainz } from "../listenbrainz/listenbrainz.js";
+import { connectListenBrainz, disconnectListenBrainz, getLastLbDiag } from "../listenbrainz/listenbrainz.js";
 import { count as queueCount, wipeQueue } from "../store/queue-db.js";
 import { wipeLibrary, getAllTracks } from "../store/library-db.js";
 import { flushQueue, refreshBadge } from "../lastfm/scrobble.js";
@@ -1088,6 +1088,19 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
             <div class="label">状態</div>
             <div class="help">
               ${pub.listenbrainzUser ? `<span style="color:var(--success);">接続中</span><br/>ユーザ: ${escapeHtml(pub.listenbrainzUser)}` : `<span style="color:var(--fg-muted);">未接続</span>`}
+            </div>
+          </div>
+        </div>
+        <div class="settings-row">
+          <div>
+            <div class="label">最終送信</div>
+            <div class="help">
+              ${(() => {
+                const d = getLastLbDiag();
+                if (!d) return "まだ送信記録がありません";
+                const when = d.at ? new Date(d.at).toLocaleString("ja-JP") : "";
+                return `${escapeHtml(when)} / ${escapeHtml(d.kind || "")} / ${escapeHtml(d.result || "")}${d.result === "no_metadata" ? ` (artist: ${d.hasArtist ? "あり" : "なし"} / title: ${d.hasTitle ? "あり" : "なし"})` : ""}${d.error ? ` / ${escapeHtml(d.error)}` : ""}`;
+              })()}
             </div>
           </div>
         </div>
