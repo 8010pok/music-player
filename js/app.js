@@ -16,6 +16,7 @@ import { register, start, go } from "./router.js";
 import { initAudioEngine, restoreSessionState } from "./player/audio-engine.js";
 import { initMiniPlayer } from "./ui/mini-player.js";
 import { sendNowPlaying, sendScrobble, refreshBadge, installOnlineListener, flushQueue } from "./lastfm/scrobble.js";
+import { sendLbNowPlaying, sendLbScrobble } from "./listenbrainz/listenbrainz.js";
 import { bootstrapAuth, getAuth } from "./lastfm/auth.js";
 import { countTracks } from "./store/library-db.js";
 // 統計サブシステム(stats-service.js とその依存ツリー)は初回描画に不要なので静的 import せず、
@@ -156,6 +157,11 @@ async function main() {
   //    どちらもデフォルト true。フル認証時のみ実際の API 送信が走る。
   initAudioEngine({
     onNowPlaying: (track) => {
+      // ListenBrainz へも並行送信（トークン未設定時は内部でスキップ。
+      // Last.fm 側の送信トグルとは独立に動作する）
+      sendLbNowPlaying(track).catch((e) => {
+        console.warn("[app] sendLbNowPlaying 失敗", e);
+      });
       const p = getPublic();
       if (p.nowPlayingEnabled === false) return;
       // Now Playing 送信は一過性なので失敗してもキューに積まない。
@@ -165,6 +171,11 @@ async function main() {
       });
     },
     onScrobble: (track, dur, startedAtMs, sessionId) => {
+      // ListenBrainz へも並行送信（listened_at は Last.fm と同じ再生開始時刻。
+      // トークン未設定時は内部でスキップし、Last.fm 側のトグルとは独立）
+      sendLbScrobble(track, startedAtMs).catch((e) => {
+        console.warn("[app] sendLbScrobble 失敗", e);
+      });
       const p = getPublic();
       if (p.scrobbleEnabled === false) {
         // 設定でスクロブル無効化されている場合は送信せず、UI 表示も無効を示す

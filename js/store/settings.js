@@ -36,6 +36,7 @@ const PUBLIC_DEFAULTS = {
   // === Last.fm フル認証時の送信トグル（デフォルト両方ON） ===
   scrobbleEnabled: true,      // スクロブルを Last.fm に送信するか
   nowPlayingEnabled: true,    // Now Playing 通知を Last.fm に送信するか
+  listenbrainzUser: "",       // ListenBrainz のユーザ名（接続時に validate-token で取得。トークン自体は秘匿情報側）
   // === Google Drive 連携 ===
   gdriveClientId: "",         // Google OAuth Client ID
   gdriveAutoCache: true,      // 再生時に自動でローカル IndexedDB にキャッシュ
@@ -50,7 +51,7 @@ const PUBLIC_DEFAULTS = {
   normalizeReferenceTrack: null, // { trackId, title, artist, rmsDb, peakDb }
 };
 
-const SECRET_KEYS = ["apiKey", "apiSecret", "sessionKey", "gdriveAccessToken"];
+const SECRET_KEYS = ["apiKey", "apiSecret", "sessionKey", "gdriveAccessToken", "listenbrainzToken"];
 
 /**
  * 公開設定の取得

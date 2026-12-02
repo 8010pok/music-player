@@ -18,6 +18,7 @@ import { APP_VERSION, CACHE_VERSION } from "../version.js";
 import { appState } from "../state.js";
 import { getPublic, setPublic, getSecret, classifyAuth } from "../store/settings.js";
 import { prepareAuthorization, completeAuthorization, setReadOnlyKey, signOut, checkReadOnlyKey, verifySession, getAuth } from "../lastfm/auth.js";
+import { connectListenBrainz, disconnectListenBrainz } from "../listenbrainz/listenbrainz.js";
 import { count as queueCount, wipeQueue } from "../store/queue-db.js";
 import { wipeLibrary, getAllTracks } from "../store/library-db.js";
 import { flushQueue, refreshBadge } from "../lastfm/scrobble.js";
@@ -421,6 +422,33 @@ export async function mount(root) {
     } catch (e) {
       console.warn("認証解除でエラー", e);
       toast("認証解除でエラーが発生しました: " + (e.message || e), "err");
+    }
+    remount();
+  });
+
+  // ===== ListenBrainz 連携 =====
+  refs.btnLbConnect?.addEventListener("click", async () => {
+    const token = refs.lbTokenInput?.value || "";
+    if (!token.trim()) {
+      toast("トークンを入力してください", "err");
+      return;
+    }
+    try {
+      const userName = await connectListenBrainz(token);
+      toast(`✅ ListenBrainz 接続 (ユーザー: ${userName})`, "ok", 4000);
+    } catch (e) {
+      console.warn("ListenBrainz 接続でエラー", e);
+      toast("ListenBrainz 接続に失敗しました: " + (e.message || e), "err");
+    }
+    remount();
+  });
+  refs.btnLbDisconnect?.addEventListener("click", async () => {
+    try {
+      await disconnectListenBrainz();
+      toast("ListenBrainz の接続を解除しました", "ok");
+    } catch (e) {
+      console.warn("ListenBrainz 接続解除でエラー", e);
+      toast("接続解除でエラーが発生しました: " + (e.message || e), "err");
     }
     remount();
   });
@@ -1054,6 +1082,38 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
       </div>
 
       <div class="settings-section">
+        <h2>ListenBrainz 連携</h2>
+        <div class="settings-row">
+          <div>
+            <div class="label">状態</div>
+            <div class="help">
+              ${pub.listenbrainzUser ? `<span style="color:var(--success);">接続中</span><br/>ユーザ: ${escapeHtml(pub.listenbrainzUser)}` : `<span style="color:var(--fg-muted);">未接続</span>`}
+            </div>
+          </div>
+        </div>
+        ${pub.listenbrainzUser ? `
+          <div class="settings-row">
+            <div>
+              <div class="label">接続解除</div>
+              <div class="help">ListenBrainz への送信を止め、保存したトークンを削除します（Last.fm 連携には影響しません）</div>
+            </div>
+            <button class="btn danger" id="btn-lb-disconnect">解除</button>
+          </div>
+        ` : `
+          <div class="settings-row">
+            <div>
+              <div class="label">ユーザートークン</div>
+              <div class="help">listenbrainz.org にログイン → Settings → User Token で表示されるトークンを貼り付けてください。接続すると Last.fm と並行して Now Playing / スクロブルを ListenBrainz にも送信します。</div>
+            </div>
+          </div>
+          <div class="settings-row">
+            <input type="password" id="lb-token-input" style="flex:1; height: 32px; font-size: 12px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--fg);" placeholder="ListenBrainz ユーザートークン" autocomplete="off" />
+            <button class="btn primary" id="btn-lb-connect">接続</button>
+          </div>
+        `}
+      </div>
+
+      <div class="settings-section">
         <h2>Google Drive 連携</h2>
         <div class="settings-row">
           <div>
@@ -1473,6 +1533,9 @@ function collect(root) {
     btnCancelAuth: root.querySelector("#btn-cancel-auth"),
     btnUnauth: root.querySelector("#btn-unauth"),
     btnFlush: root.querySelector("#btn-flush"),
+    lbTokenInput: root.querySelector("#lb-token-input"),
+    btnLbConnect: root.querySelector("#btn-lb-connect"),
+    btnLbDisconnect: root.querySelector("#btn-lb-disconnect"),
     btnWipeQueue: root.querySelector("#btn-wipe-queue"),
     btnWipeAll: root.querySelector("#btn-wipe-all"),
     btnCheckUpdate: root.querySelector("#btn-check-update") || root.querySelector("#btn-force-update"),
