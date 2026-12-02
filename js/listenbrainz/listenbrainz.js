@@ -20,6 +20,31 @@ import { getSecret, setSecret, setPublic } from "../store/settings.js";
 
 const LB_API_BASE = "https://api.listenbrainz.org/1";
 
+/**
+ * 最終送信の診断記録 (専用 localStorage キー、同期対象外)
+ * 送信の成否と落ちた理由を端末上で確認できるようにするための記録のみ。
+ * トークン等の秘匿情報は記録しない。
+ */
+const LB_DIAG_KEY = "music-player.lb-diag";
+
+function recordLbDiag(entry) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(LB_DIAG_KEY, JSON.stringify({ at: new Date().toISOString(), ...entry }));
+  } catch {}
+}
+
+/** 最終送信の診断記録を読む (無ければ null) */
+export function getLastLbDiag() {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(LB_DIAG_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 保存済み ListenBrainz ユーザートークン（未設定なら null） */
 export async function getLbToken() {
   const secret = (await getSecret()) || {};
@@ -95,23 +120,45 @@ function buildTrackMetadata(track) {
 }
 
 async function submitListen(listenType, track, listenedAtSec) {
-  const token = await getLbToken();
-  if (!token) return; // 未接続は黙ってスキップ
-  if (typeof navigator !== "undefined" && navigator.onLine === false) return; // オフラインはスキップ
+  const kind = listenType;
+  const hasArtist = !!(track && cleanStr(track.artist));
+  const hasTitle = !!(track && cleanStr(track.title));
   const trackMetadata = buildTrackMetadata(track);
-  if (!trackMetadata) return;
+  if (!trackMetadata) {
+    recordLbDiag({ kind, result: "no_metadata", hasArtist, hasTitle });
+    return;
+  }
+  const token = await getLbToken();
+  if (!token) {
+    recordLbDiag({ kind, result: "no_token", hasArtist, hasTitle });
+    return; // 未接続は黙ってスキップ
+  }
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    recordLbDiag({ kind, result: "offline", hasArtist, hasTitle });
+    return; // オフラインはスキップ
+  }
   const listen = { track_metadata: trackMetadata };
   if (listenType !== "playing_now" && listenedAtSec) listen.listened_at = listenedAtSec;
-  const res = await fetch(`${LB_API_BASE}/submit-listens`, {
-    method: "POST",
-    headers: {
-      Authorization: `Token ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ listen_type: listenType, payload: [listen] }),
-    signal: AbortSignal.timeout(10000),
-  });
-  if (!res.ok) throw new Error(`ListenBrainz submit-listens: HTTP ${res.status}`);
+  let res;
+  try {
+    res = await fetch(`${LB_API_BASE}/submit-listens`, {
+      method: "POST",
+      headers: {
+        Authorization: `Token ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ listen_type: listenType, payload: [listen] }),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (e) {
+    recordLbDiag({ kind, result: "network_error", hasArtist, hasTitle, error: String(e?.message || e).slice(0, 120) });
+    throw e;
+  }
+  if (!res.ok) {
+    recordLbDiag({ kind, result: `http_${res.status}`, hasArtist, hasTitle });
+    throw new Error(`ListenBrainz submit-listens: HTTP ${res.status}`);
+  }
+  recordLbDiag({ kind, result: "ok", hasArtist, hasTitle });
 }
 
 /**
