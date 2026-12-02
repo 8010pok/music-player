@@ -7,7 +7,7 @@
  * バージョンを上げると古いキャッシュは破棄される。
  */
 
-const CACHE_VERSION = "v1.11.33";
+const CACHE_VERSION = "v1.12.0";
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const API_CACHE = `api-${CACHE_VERSION}`;
 const IMG_CACHE = `img-${CACHE_VERSION}`;
@@ -66,6 +66,7 @@ const PRECACHE_URLS = [
   "./js/lastfm/stats-compare.js",
   "./js/lastfm/stats-service.js",
   "./js/lastfm/stats-storage.js",
+  "./js/listenbrainz/listenbrainz.js",
   "./js/workers/stats-worker.js",
   "./js/ui/components.js",
   "./js/ui/artwork-cache.js",
