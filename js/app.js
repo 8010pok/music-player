@@ -12,8 +12,8 @@
 
 import { getPublic, setPublic } from "./store/settings.js";
 import { appState } from "./state.js";
-import { register, start, go } from "./router.js";
-import { initAudioEngine, restoreSessionState } from "./player/audio-engine.js";
+import { register, start, go, back } from "./router.js";
+import { initAudioEngine, restoreSessionState, togglePlay, playNext, playPrev, seekTo } from "./player/audio-engine.js";
 import { initMiniPlayer } from "./ui/mini-player.js";
 import { sendNowPlaying, sendScrobble, refreshBadge, installOnlineListener, flushQueue } from "./lastfm/scrobble.js";
 import { sendLbNowPlaying, sendLbScrobble, flushLbQueue } from "./listenbrainz/listenbrainz.js";
@@ -463,6 +463,109 @@ async function main() {
       }
     }).catch(() => {});
   }
+
+  // PC / iPad 外付けキーボード向けショートカット (UI 層のみ・再生エンジン非改変)
+  installKeyboardShortcuts();
+}
+
+function installKeyboardShortcuts() {
+  if (typeof window === "undefined" || window.__musicPlayerShortcutsInstalled) return;
+  window.__musicPlayerShortcutsInstalled = true;
+
+  const isTypingTarget = (el) => {
+    if (!el) return false;
+    const tag = (el.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    return !!el.isContentEditable;
+  };
+
+  window.addEventListener("keydown", async (e) => {
+    if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target;
+
+    // Escape: モーダルを閉じる or 詳細画面から1段戻る
+    if (e.key === "Escape") {
+      if (isTypingTarget(target)) return;
+      const modalRoot = document.getElementById("modal-root");
+      if (modalRoot && modalRoot.children.length > 0) return;
+      const route = document.body?.dataset?.route || "";
+      if (route === "artist" || route === "album" || route === "playlist" || route === "player") {
+        e.preventDefault();
+        back();
+      }
+      return;
+    }
+
+    if (isTypingTarget(target)) return;
+
+    // Space: 再生 / 一時停止（ボタン等にフォーカスがない時）
+    if (e.key === " " || e.code === "Space") {
+      if (target && target.closest && target.closest("button, a, [role='button']")) return;
+      if (appState.get().currentTrack) {
+        e.preventDefault();
+        togglePlay();
+      }
+      return;
+    }
+
+    // Shift + ← / →: 前曲 / 次曲、← / →: 5秒シーク
+    if (e.key === "ArrowRight") {
+      if (!appState.get().currentTrack) return;
+      e.preventDefault();
+      if (e.shiftKey) {
+        playNext();
+      } else {
+        const s = appState.get();
+        const dur = s.duration || s.currentTrack?.duration || 0;
+        const nextPos = Math.min(dur || (s.currentTime || 0) + 5, (s.currentTime || 0) + 5);
+        seekTo(nextPos);
+      }
+      return;
+    }
+    if (e.key === "ArrowLeft") {
+      if (!appState.get().currentTrack) return;
+      e.preventDefault();
+      if (e.shiftKey) {
+        playPrev();
+      } else {
+        const s = appState.get();
+        seekTo(Math.max(0, (s.currentTime || 0) - 5));
+      }
+      return;
+    }
+
+    // /: 画面内の検索ボックスにフォーカス
+    if (e.key === "/") {
+      const searchInputs = Array.from(document.querySelectorAll('#view-root input[type="search"]'));
+      const visible = searchInputs.find((el) => el.offsetParent !== null);
+      if (visible) {
+        e.preventDefault();
+        visible.focus();
+        visible.select?.();
+      }
+      return;
+    }
+
+    // ?: ショートカット一覧モーダル
+    if (e.key === "?") {
+      e.preventDefault();
+      const { openModal } = await import("./ui/components.js");
+      openModal({
+        title: "⌨️ キーボードショートカット",
+        bodyHtml: `
+          <div class="shortcuts-help-list">
+            <div class="shortcut-row"><kbd>Space</kbd><span>再生 / 一時停止</span></div>
+            <div class="shortcut-row"><kbd>←</kbd> / <kbd>→</kbd><span>5 秒戻る / 5 秒進む</span></div>
+            <div class="shortcut-row"><kbd>Shift</kbd> + <kbd>←</kbd> / <kbd>→</kbd><span>前の曲 / 次の曲</span></div>
+            <div class="shortcut-row"><kbd>/</kbd><span>現在の画面の検索欄にフォーカス</span></div>
+            <div class="shortcut-row"><kbd>Esc</kbd><span>モーダルを閉じる / 詳細画面から戻る</span></div>
+            <div class="shortcut-row"><kbd>?</kbd><span>このショートカット一覧を表示</span></div>
+          </div>
+        `,
+        actions: [{ label: "閉じる", primary: true }],
+      });
+    }
+  });
 }
 
 main().catch((e) => {

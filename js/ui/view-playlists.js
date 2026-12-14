@@ -7,12 +7,25 @@
  */
 
 import { appState } from "../state.js";
-import { getAllPlaylists, savePlaylist, deletePlaylist, setPlaylistsOrder } from "../store/library-db.js";
+import { getAllPlaylists, savePlaylist, deletePlaylist, setPlaylistsOrder, getAllTracks } from "../store/library-db.js";
+import { setQueueAndPlay, setShuffleMode } from "../player/audio-engine.js";
 import { go } from "../router.js";
 import { toast, confirm, escapeHtml, escapeAttr } from "./components.js";
+import { getArtworkUrl } from "./artwork-cache.js";
 
 let playlistsCache = [];
+let tracksMapCache = new Map();
 let dragState = null;
+
+function formatTotal(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  if (s <= 0) return "";
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
+}
 
 export async function mount(root) {
   // ドラッグ中に画面遷移し pointerup/cancel を取りこぼした場合、module スコープの
@@ -73,7 +86,12 @@ function collectRefs(root) {
 }
 
 async function reloadPlaylists(refs) {
-  playlistsCache = await getAllPlaylists();
+  const [pls, tracks] = await Promise.all([
+    getAllPlaylists(),
+    getAllTracks().catch(() => []),
+  ]);
+  playlistsCache = pls;
+  tracksMapCache = new Map((tracks || []).map((t) => [t.id, t]));
   // 並び順: order（手動）優先、無ければ createdAt 昇順
   playlistsCache.sort((a, b) => orderOf(a) - orderOf(b));
   renderList(refs);
@@ -99,8 +117,36 @@ function renderList(refs) {
   refs.stats.textContent = `${playlistsCache.length} 件のプレイリスト`;
 }
 
+function buildPlaylistThumbHtml(pl) {
+  const ids = Array.isArray(pl.trackIds) ? pl.trackIds : [];
+  const artUrls = [];
+  const seen = new Set();
+  for (const id of ids) {
+    const t = tracksMapCache.get(id);
+    if (!t) continue;
+    const url = getArtworkUrl(t);
+    if (url && !seen.has(url)) {
+      seen.add(url);
+      artUrls.push(url);
+      if (artUrls.length >= 4) break;
+    }
+  }
+  if (artUrls.length >= 4) {
+    return `<div class="pl-thumb pl-thumb-mosaic" aria-hidden="true">${artUrls.map((u) => `<img src="${escapeAttr(u)}" alt="" loading="lazy" decoding="async" />`).join("")}</div>`;
+  }
+  if (artUrls.length >= 1) {
+    return `<div class="pl-thumb" aria-hidden="true"><img src="${escapeAttr(artUrls[0])}" alt="" loading="lazy" decoding="async" /></div>`;
+  }
+  return `<div class="pl-thumb pl-thumb-empty" aria-hidden="true">♪</div>`;
+}
+
 function plRowHtml(pl, playingId) {
-  const count = (pl.trackIds || []).length;
+  const ids = Array.isArray(pl.trackIds) ? pl.trackIds : [];
+  const resolvedTracks = ids.map((id) => tracksMapCache.get(id)).filter(Boolean);
+  const count = resolvedTracks.length || ids.length;
+  const totalSec = resolvedTracks.reduce((sum, t) => sum + (Number(t.duration) || 0), 0);
+  const durStr = formatTotal(totalSec);
+  const subText = durStr ? `${count} 曲 ・ ${durStr}` : `${count} 曲`;
   const isPlaying = playingId === pl.id;
   const playingMark = isPlaying
     ? `<span class="np-pulse" title="再生中" aria-label="再生中">🔊</span>`
@@ -108,12 +154,15 @@ function plRowHtml(pl, playingId) {
   return `
     <li class="track-row playlist-row is-manual ${isPlaying ? "is-playing" : ""}" data-id="${escapeAttr(pl.id)}">
       <span class="drag-handle" data-act="handle" role="button" tabindex="0" aria-label="並び替え" title="ドラッグで並び替え">☰</span>
+      ${buildPlaylistThumbHtml(pl)}
       <div class="track-info">
         <div class="track-title">${playingMark}${escapeHtml(pl.name)}</div>
-        <div class="track-sub">${count} 曲</div>
+        <div class="track-sub">${escapeHtml(subText)}</div>
       </div>
       <div class="track-actions">
-        <button class="icon-btn" data-act="delete" title="削除">🗑</button>
+        <button class="icon-btn pl-quick-play-btn" data-act="play" title="このプレイリストを再生" aria-label="再生" ${count === 0 ? "disabled" : ""}>▶</button>
+        <button class="icon-btn" data-act="duplicate" title="複製" aria-label="複製">⧉</button>
+        <button class="icon-btn" data-act="delete" title="削除" aria-label="削除">🗑</button>
       </div>
     </li>
   `;
@@ -168,6 +217,43 @@ async function onListClick(e, refs) {
   const act = btn.dataset.act;
   const pl = playlistsCache.find((p) => p.id === id);
   if (!pl) return;
+
+  if (act === "play") {
+    const playable = (pl.trackIds || [])
+      .map((tid) => tracksMapCache.get(tid))
+      .filter((t) => t && t.enabled !== false);
+    if (playable.length === 0) {
+      toast("再生可能な曲がありません", "info");
+      return;
+    }
+    setShuffleMode(false);
+    appState.set({ currentPlaylistId: pl.id, currentPlaylistName: pl.name });
+    await setQueueAndPlay(playable, 0);
+    return;
+  }
+
+  if (act === "duplicate") {
+    const copyId = `pl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const minOrder = playlistsCache.reduce((m, p) => Math.min(m, orderOf(p)), Number.POSITIVE_INFINITY);
+    const newOrder = isFinite(minOrder) ? (minOrder - 1000) : 1000;
+    const copyPl = {
+      id: copyId,
+      name: `${pl.name} (コピー)`,
+      trackIds: Array.isArray(pl.trackIds) ? pl.trackIds.slice() : [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      order: newOrder,
+    };
+    try {
+      await savePlaylist(copyPl);
+      await reloadPlaylists(refs);
+      toast(`「${copyPl.name}」を作成しました`, "ok");
+    } catch (e) {
+      console.warn("duplicate playlist failed", e);
+      toast("複製に失敗しました", "err");
+    }
+    return;
+  }
 
   if (act === "delete") {
     const yes = await confirm(

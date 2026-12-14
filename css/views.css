@@ -4646,3 +4646,433 @@
 
 
 
+
+
+/* ==========================================================================
+   UX Upgrades (Phase 1–4): Scroll-to-Top FAB, Sticky Tabs, Search Clear & History,
+   Quick-Play Buttons, Playlist Mosaic, Lyrics Tools, Settings Jump Bar & Shortcuts
+   ========================================================================== */
+
+/* 先頭へ戻るフローティングボタン */
+.scroll-top-fab {
+  position: fixed;
+  right: 16px;
+  bottom: calc(var(--bottom-nav-h, 60px) + var(--mini-player-h, 64px) + 18px);
+  z-index: 45;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg-elev-2, var(--bg-elev));
+  color: var(--fg);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(10px) scale(0.92);
+  transition: opacity 0.2s ease, transform 0.2s ease, background 0.15s ease;
+}
+.scroll-top-fab.is-visible {
+  opacity: 0.94;
+  transform: translateY(0) scale(1);
+}
+.scroll-top-fab:hover {
+  background: var(--accent);
+  color: #fff;
+}
+.scroll-top-fab .ic {
+  width: 22px;
+  height: 22px;
+  fill: currentColor;
+}
+
+/* ライブラリ: 音楽を追加パネルの折りたたみトグル */
+.lib-add-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 2px;
+  cursor: pointer;
+}
+.lib-add-toggle-btn:hover {
+  color: var(--fg);
+}
+.lib-add-chevron {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+/* スティッキー・ライブラリタブバー */
+.library-tabs-bar.is-sticky-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 18;
+  background: var(--bg);
+  padding-top: 4px;
+  padding-bottom: 4px;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+/* 検索バー + クリアボタン + 検索履歴チップ */
+.search-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+.search-input-wrap input[type="search"] {
+  width: 100%;
+  padding-right: 32px;
+}
+.search-clear-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background: var(--bg-elev-2, rgba(128, 128, 128, 0.22));
+  color: var(--fg-muted);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.search-clear-btn:hover {
+  color: var(--fg);
+  background: var(--border);
+}
+.search-history-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 8px;
+}
+.search-history-label {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.search-history-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 6px 2px 10px;
+  font-size: 12px;
+}
+.search-history-use,
+.search-history-del {
+  background: transparent;
+  border: none;
+  color: var(--fg);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 1px 3px;
+}
+.search-history-del {
+  color: var(--fg-muted);
+  font-size: 10px;
+}
+.search-history-del:hover {
+  color: var(--danger, #ff453a);
+}
+
+/* ライブラリ・詳細: 再生中の曲へジャンプボタン + ハイライト */
+.library-stats-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.btn-jump-playing {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(var(--accent-rgb, 79, 140, 255), 0.1);
+  font-weight: 600;
+}
+@keyframes jumpHighlightPulse {
+  0% { box-shadow: 0 0 0 0 rgba(var(--accent-rgb, 79, 140, 255), 0.55); background: rgba(var(--accent-rgb, 79, 140, 255), 0.2); }
+  100% { box-shadow: 0 0 0 8px rgba(var(--accent-rgb, 79, 140, 255), 0); }
+}
+.is-jump-highlight {
+  animation: jumpHighlightPulse 1.2s ease-out;
+}
+
+/* アルバムカード / アーティスト行 クイック再生ボタン */
+.album-card-art-wrap {
+  position: relative;
+}
+.album-quick-play-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  opacity: 0.9;
+  transition: transform 0.14s ease, opacity 0.15s ease;
+}
+.album-quick-play-btn:hover {
+  transform: scale(1.08);
+  opacity: 1;
+}
+.artist-quick-play-btn {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg-elev-2, var(--bg-elev));
+  color: var(--accent);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  margin-right: 4px;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+.artist-quick-play-btn:hover {
+  background: var(--accent);
+  color: #fff;
+  transform: scale(1.06);
+}
+
+/* アーティスト詳細: セクションヘッダー・ツールバー */
+.artist-section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.artist-section-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.compact-select {
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--bg-elev);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.compact-btn {
+  font-size: 12px;
+  padding: 4px 10px;
+}
+.artist-track-toolbar,
+.playlist-toolbar {
+  margin-bottom: 10px;
+}
+
+/* アルバム詳細: 同アーティストの他アルバム */
+.album-related-section {
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.album-related-grid {
+  margin-top: 10px;
+}
+
+/* プレイリスト一覧: 2x2 モザイクサムネイル */
+.pl-thumb {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-elev-2, var(--bg-elev));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 10px;
+  border: 1px solid var(--border);
+}
+.pl-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.pl-thumb-mosaic {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 1px;
+}
+.pl-thumb-empty {
+  font-size: 18px;
+  color: var(--fg-muted);
+}
+.pl-quick-play-btn {
+  color: var(--accent);
+}
+
+/* 歌詞オーバーレイ: ツールバー & 文字サイズ切替 */
+.lyrics-overlay-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.lyrics-overlay-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn-lyrics-tool {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  cursor: pointer;
+}
+.btn-lyrics-tool:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+.lyrics-lines[data-size="sm"] {
+  font-size: 13px;
+  line-height: 1.65;
+}
+.lyrics-lines[data-size="md"] {
+  font-size: 16px;
+  line-height: 1.75;
+}
+.lyrics-lines[data-size="lg"] {
+  font-size: 20px;
+  line-height: 1.8;
+}
+
+/* ミニプレイヤー: スリープタイマーバッジ */
+.mini-sleep-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(var(--accent-rgb, 79, 140, 255), 0.18);
+  color: var(--accent);
+  vertical-align: middle;
+}
+
+/* 設定画面: カテゴリジャンプバー & アコーディオン */
+.settings-jump-bar {
+  position: sticky;
+  top: 0;
+  z-index: 16;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 8px 2px 10px;
+  margin-bottom: 10px;
+  background: var(--bg);
+  scrollbar-width: none;
+}
+.settings-jump-bar::-webkit-scrollbar {
+  display: none;
+}
+.settings-jump-pill {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.settings-jump-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.settings-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  user-select: none;
+}
+.settings-section-heading::after {
+  content: "▾";
+  font-size: 13px;
+  color: var(--fg-muted);
+  transition: transform 0.2s ease;
+}
+.settings-section.is-collapsed > .settings-section-heading::after {
+  transform: rotate(-90deg);
+}
+.settings-section.is-collapsed > :not(.settings-section-heading) {
+  display: none !important;
+}
+
+/* キーボードショートカット一覧モーダル */
+.shortcuts-help-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 6px 0;
+}
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+.shortcut-row kbd {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev-2, var(--bg-elev));
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 600;
+}

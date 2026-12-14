@@ -22,7 +22,7 @@ import {
   removeTracksFromPlaylist,
 } from "../store/library-db.js";
 import { setQueueAndPlay, setShuffleMode, setRepeatMode, prewarmTrack, prewarmTracks } from "../player/audio-engine.js";
-import { go, back } from "../router.js";
+import { go, back, getBackLabel, updateCurrentState } from "../router.js";
 import { toast, confirm, promptForm, escapeHtml, escapeAttr } from "./components.js";
 import { openArtworkFetcherModal } from "./artwork-fetcher-modal.js";
 
@@ -45,6 +45,7 @@ let playlist = null;
 let allTracksMap = new Map();
 let tracksInOrder = [];
 let dragState = null;
+let plFilterText = "";
 
 export async function mount(root) {
   // ドラッグ中の画面遷移で pointerup/cancel を取りこぼした場合の残置 dragState を
@@ -76,9 +77,93 @@ export async function mount(root) {
   // 詳細ルートに留まっているときだけ描画する(view-settings mount と同じ離脱ガード)。
   if (((location.hash.match(/^#\/([^?]+)/) || [])[1]) !== "playlist") return;
 
+  plFilterText = "";
+  updateCurrentState({ playlistName: playlist.name }, { preserveScroll: true });
+
   root.innerHTML = render();
   const refs = collectRefs(root);
   renderList(refs);
+
+  // プレイリスト内検索・クリア
+  if (refs.searchInput) {
+    refs.searchInput.addEventListener("input", () => {
+      plFilterText = refs.searchInput.value.trim().toLowerCase();
+      if (refs.searchClear) refs.searchClear.hidden = !plFilterText;
+      renderList(refs);
+    });
+  }
+  if (refs.searchClear && refs.searchInput) {
+    refs.searchClear.addEventListener("click", () => {
+      refs.searchInput.value = "";
+      plFilterText = "";
+      refs.searchClear.hidden = true;
+      renderList(refs);
+      refs.searchInput.focus();
+    });
+  }
+
+  // 一括並び替え（タイトル/アーティスト/逆順）
+  if (refs.sortSelect) {
+    refs.sortSelect.addEventListener("change", async () => {
+      const mode = refs.sortSelect.value;
+      if (!mode) return;
+      const sorted = tracksInOrder.slice();
+      if (mode === "title-asc") {
+        sorted.sort((a, b) => (a.title || "").localeCompare(b.title || "", "ja"));
+      } else if (mode === "artist-asc") {
+        sorted.sort((a, b) => (a.artist || "").localeCompare(b.artist || "", "ja") || (a.title || "").localeCompare(b.title || "", "ja"));
+      } else if (mode === "reverse") {
+        sorted.reverse();
+      }
+      const newIds = sorted.map((t) => t.id);
+      playlist.trackIds = newIds;
+      tracksInOrder = sorted;
+      await updatePlaylist(playlist.id, { trackIds: newIds, updatedAt: Date.now() }).catch(() => {});
+      refs.sortSelect.value = "";
+      renderList(refs);
+      toast("プレイリストの曲順を並び替えました", "ok");
+    });
+  }
+
+  // 重複曲の整理
+  if (refs.dedupBtn) {
+    refs.dedupBtn.addEventListener("click", async () => {
+      const seen = new Set();
+      const uniqueIds = [];
+      for (const id of (playlist.trackIds || [])) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          uniqueIds.push(id);
+        }
+      }
+      const removed = (playlist.trackIds || []).length - uniqueIds.length;
+      if (removed <= 0) {
+        toast("重複曲はありません", "info");
+        return;
+      }
+      playlist.trackIds = uniqueIds;
+      await updatePlaylist(playlist.id, { trackIds: uniqueIds, updatedAt: Date.now() }).catch(() => {});
+      await reloadTracks();
+      renderList(refs);
+      toast(`重複する ${removed} 曲を整理しました`, "ok");
+    });
+  }
+
+  // 再生中の曲へジャンプ
+  if (refs.jumpPlayingBtn) {
+    refs.jumpPlayingBtn.addEventListener("click", () => {
+      const curId = appState.get().currentTrack?.id;
+      if (!curId) return;
+      const row = refs.list?.querySelector(`.track-row[data-id="${curId.replace(/"/g, '\\"')}"]`);
+      if (row && typeof row.scrollIntoView === "function") {
+        row.scrollIntoView({ behavior: "smooth", block: "center" });
+        row.classList.add("is-jump-highlight");
+        setTimeout(() => row.classList.remove("is-jump-highlight"), 1400);
+      } else {
+        toast("現在の表示に再生中の曲が含まれていません", "info");
+      }
+    });
+  }
 
   // ★ プレイリスト画面表示時に楽曲を先行プリウォーム（タップ即時再生用）
   if (Array.isArray(tracksInOrder) && tracksInOrder.length > 0) {
@@ -184,13 +269,20 @@ async function reloadTracks() {
   tracksInOrder = (playlist.trackIds || []).map((id) => allTracksMap.get(id)).filter(Boolean);
 }
 
+function countDuplicateTracks() {
+  const ids = playlist?.trackIds || [];
+  return Math.max(0, ids.length - new Set(ids).size);
+}
+
 function render() {
   const totalSec = tracksInOrder.reduce((s, t) => s + (t.duration || 0), 0);
   const isPlayingThis = appState.get().currentPlaylistId === playlist.id;
+  const backLabel = getBackLabel("プレイリスト一覧");
+  const dupCount = countDuplicateTracks();
   return `
     <section class="playlist-detail-view">
       <div class="playlist-header">
-        <button class="icon-btn" id="btn-back" aria-label="戻る" title="戻る">←</button>
+        <button class="album-nav-back-btn" id="btn-back" aria-label="${escapeAttr(backLabel)}へ戻る" title="${escapeAttr(backLabel)}へ戻る">← ${escapeHtml(backLabel)}</button>
         <div class="playlist-header-info">
           <h2 class="playlist-title" id="pl-title">${escapeHtml(playlist.name)}</h2>
           <div class="playlist-sub" id="pl-sub">${tracksInOrder.length} 曲 ・ 合計 ${formatTotal(totalSec)}</div>
@@ -205,6 +297,21 @@ function render() {
         <button class="btn" id="btn-pl-repeat" aria-pressed="false">🔁 リピート</button>
         <button class="btn" id="btn-pl-add">＋ 曲を追加</button>
         <button class="btn" id="btn-pl-fetch-art" ${tracksInOrder.length === 0 ? "disabled" : ""}>🖼 画像変更</button>
+      </div>
+
+      <div class="library-toolbar playlist-toolbar">
+        <div class="search-input-wrap">
+          <input type="search" id="pl-track-search" aria-label="プレイリスト内の曲を検索" placeholder="このプレイリスト内を検索" autocomplete="off" />
+          <button type="button" class="search-clear-btn" id="pl-track-search-clear" aria-label="検索をクリア" hidden>✕</button>
+        </div>
+        <select id="pl-track-sort" aria-label="曲順を一括並び替え" class="compact-select">
+          <option value="" selected>並び替え…</option>
+          <option value="title-asc">タイトル順 (昇順)</option>
+          <option value="artist-asc">アーティスト順</option>
+          <option value="reverse">曲順を反転</option>
+        </select>
+        <button type="button" class="btn compact-btn" id="btn-pl-dedup" ${dupCount > 0 ? "" : "hidden"} title="重複している曲を1つにまとめる">🧹 重複整理 (${dupCount})</button>
+        <button type="button" class="btn btn-jump-playing" id="btn-pl-jump-playing" hidden title="再生中の曲へスクロール">🎵 再生中の曲へ</button>
       </div>
 
       <ul class="track-list" id="track-list"></ul>
@@ -224,25 +331,41 @@ function collectRefs(root) {
     repeatBtn: root.querySelector("#btn-pl-repeat"),
     addBtn: root.querySelector("#btn-pl-add"),
     fetchArtBtn: root.querySelector("#btn-pl-fetch-art"),
+    searchInput: root.querySelector("#pl-track-search"),
+    searchClear: root.querySelector("#pl-track-search-clear"),
+    sortSelect: root.querySelector("#pl-track-sort"),
+    dedupBtn: root.querySelector("#btn-pl-dedup"),
+    jumpPlayingBtn: root.querySelector("#btn-pl-jump-playing"),
     list: root.querySelector("#track-list"),
   };
 }
 
 function renderList(refs) {
-  // ドラッグ並び替え中は浮かせた行/プレースホルダを直接操作中のため全再描画しない
-  // (view-library/view-playlists と同じガード)。これを怠ると、ドラッグ中に別曲の
-  // ✕(マルチタッチ)で renderList が走った場合に、ドラッグ中の行が innerHTML 置換で
-  // detach され、onDragEnd の placeholder.parentNode 参照が null になって落ちる。
   if (dragState) return;
-  if (tracksInOrder.length === 0) {
-    refs.list.innerHTML = `<li class="empty-state">曲がまだありません。<br/>「＋ 曲を追加」から曲を追加してください。</li>`;
-    refs.playBtn.disabled = true;
-    if (refs.shufflePlayBtn) refs.shufflePlayBtn.disabled = true;
+  const dupCount = countDuplicateTracks();
+  if (refs.dedupBtn) {
+    refs.dedupBtn.hidden = dupCount <= 0;
+    refs.dedupBtn.textContent = `🧹 重複整理 (${dupCount})`;
+  }
+  const filtered = plFilterText
+    ? tracksInOrder.filter((t) =>
+        (t.title || "").toLowerCase().includes(plFilterText) ||
+        (t.artist || "").toLowerCase().includes(plFilterText) ||
+        (t.album || "").toLowerCase().includes(plFilterText)
+      )
+    : tracksInOrder;
+  const cur = appState.get().currentTrack;
+  if (filtered.length === 0) {
+    refs.list.innerHTML = `<li class="empty-state">${tracksInOrder.length === 0 ? "曲がまだありません。<br/>「＋ 曲を追加」から曲を追加してください。" : "該当する曲が見つかりません。"}</li>`;
+    refs.playBtn.disabled = tracksInOrder.length === 0;
+    if (refs.shufflePlayBtn) refs.shufflePlayBtn.disabled = tracksInOrder.length === 0;
   } else {
-    const cur = appState.get().currentTrack;
-    refs.list.innerHTML = tracksInOrder.map((t) => trackRowHtml(t, cur)).join("");
+    refs.list.innerHTML = filtered.map((t) => trackRowHtml(t, cur)).join("");
     refs.playBtn.disabled = false;
     if (refs.shufflePlayBtn) refs.shufflePlayBtn.disabled = false;
+  }
+  if (refs.jumpPlayingBtn) {
+    refs.jumpPlayingBtn.hidden = !(cur && filtered.some((t) => t.id === cur.id));
   }
   updateHeader(refs);
 }

@@ -1318,7 +1318,11 @@ export async function mount(root) {
     const queue = getQueue();
     const curIdx = appState.get().queueIndex;
     if (r.queueCount) {
-      r.queueCount.textContent = `${queue.length} 曲`;
+      const remSec = queue
+        .slice(Math.max(0, curIdx))
+        .reduce((sum, t) => sum + (Number(t.duration) || 0), 0);
+      const remLabel = remSec > 0 ? ` ・ 残り ${formatTime(remSec)}` : "";
+      r.queueCount.textContent = `${queue.length} 曲${remLabel}`;
     }
     if (queue.length === 0) {
       r.queueList.innerHTML = `<li class="empty-state" style="padding: 24px; text-align: center; color: var(--fg-muted);">キューに曲がありません</li>`;
@@ -1343,7 +1347,73 @@ export async function mount(root) {
         </li>
       `;
     }).join("");
+
+    // 開いている時は現在再生中の曲へ自動スクロール
+    if (queueOpen) {
+      const curItem = r.queueList.querySelector(".player-queue-item.is-current");
+      if (curItem && typeof curItem.scrollIntoView === "function") {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => curItem.scrollIntoView({ block: "center", behavior: "auto" }));
+        } else {
+          curItem.scrollIntoView({ block: "center" });
+        }
+      }
+    }
   };
+
+  // 歌詞文字サイズ切替 (小/中/大) & 歌詞コピー
+  const LYRICS_SIZE_KEY = "music_player_lyrics_size";
+  const LYRICS_SIZES = [
+    { key: "sm", label: "Aa 小" },
+    { key: "md", label: "Aa 中" },
+    { key: "lg", label: "Aa 大" },
+  ];
+  let lyricsSizeIdx = 1;
+  try {
+    const savedSz = localStorage.getItem(LYRICS_SIZE_KEY);
+    const found = LYRICS_SIZES.findIndex((s) => s.key === savedSz);
+    if (found >= 0) lyricsSizeIdx = found;
+  } catch {}
+  const applyLyricsSize = () => {
+    const cur = LYRICS_SIZES[lyricsSizeIdx] || LYRICS_SIZES[1];
+    if (refs.lyricsLines) {
+      refs.lyricsLines.dataset.size = cur.key;
+    }
+    const szBtn = root.querySelector("#btn-lyrics-size");
+    if (szBtn) szBtn.textContent = cur.label;
+  };
+  applyLyricsSize();
+  const lyricsSizeBtn = root.querySelector("#btn-lyrics-size");
+  if (lyricsSizeBtn) {
+    lyricsSizeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      lyricsSizeIdx = (lyricsSizeIdx + 1) % LYRICS_SIZES.length;
+      try { localStorage.setItem(LYRICS_SIZE_KEY, LYRICS_SIZES[lyricsSizeIdx].key); } catch {}
+      applyLyricsSize();
+    });
+  }
+  const lyricsCopyBtn = root.querySelector("#btn-lyrics-copy");
+  if (lyricsCopyBtn) {
+    lyricsCopyBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const lines = refs.lyricsLines ? Array.from(refs.lyricsLines.querySelectorAll(".lyrics-line")).map((el) => el.textContent.trim()).filter(Boolean) : [];
+      const text = lines.length ? lines.join("\n") : (refs.lyricsLines?.textContent || "").trim();
+      if (!text) {
+        toast("コピーできる歌詞がありません", "info");
+        return;
+      }
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          await navigator.clipboard.writeText(text);
+          toast("歌詞をコピーしました", "ok");
+        } else {
+          toast("クリップボードコピーに非対応の環境です", "err");
+        }
+      } catch {
+        toast("歌詞のコピーに失敗しました", "err");
+      }
+    });
+  }
 
   if (refs.queueToggleBtn) {
     refs.queueToggleBtn.addEventListener("click", (e) => {
@@ -1512,7 +1582,13 @@ function render() {
         <img class="player-art" id="player-art" alt="" />
         <!-- 歌詞オーバーレイ(初期 hidden。表示制御・同期ハイライトは P3 で配線) -->
         <div class="player-lyrics-overlay" id="player-lyrics-overlay" hidden aria-hidden="true">
-          <button class="btn-lyrics-dismiss" id="btn-lyrics-dismiss" aria-label="ジャケットに戻る" title="ジャケットに戻る">✕ ジャケットに戻る</button>
+          <div class="lyrics-overlay-toolbar">
+            <button class="btn-lyrics-dismiss" id="btn-lyrics-dismiss" aria-label="ジャケットに戻る" title="ジャケットに戻る">✕ ジャケットに戻る</button>
+            <div class="lyrics-overlay-tools">
+              <button type="button" class="btn-lyrics-tool" id="btn-lyrics-size" aria-label="歌詞の文字サイズ切替" title="文字サイズ切替">Aa 中</button>
+              <button type="button" class="btn-lyrics-tool" id="btn-lyrics-copy" aria-label="歌詞をコピー" title="歌詞をコピー">📋 コピー</button>
+            </div>
+          </div>
           <div class="lyrics-lines" id="lyrics-lines"></div>
         </div>
         <!-- 歌詞⇄ジャケット切替ボタン(歌詞がある曲でのみ P3 で表示) -->
