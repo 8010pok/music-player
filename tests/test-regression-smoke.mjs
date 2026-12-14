@@ -347,10 +347,10 @@ await asyncTest("appState による再生・一時停止・次曲・前曲・シ
   ok(events.length >= 5, "Subscriber must receive state transition events");
 });
 
-await asyncTest("設定の初期値 (driveProxyStreamEnabled: false 維持) とトグル保存、およびエクスポート/インポート同期が正常に動作すること", async () => {
+await asyncTest("設定の初期値 (driveProxyStreamEnabled: true 既定) とトグル保存、およびエクスポート/インポート同期が正常に動作すること", async () => {
   mockStorage.clear();
   const defaults = settingsMod.getPublic();
-  strictEqual(defaults.driveProxyStreamEnabled, false, "driveProxyStreamEnabled must default to false");
+  strictEqual(defaults.driveProxyStreamEnabled, true, "driveProxyStreamEnabled must default to true");
   strictEqual(defaults.enableAudioEffects, false, "enableAudioEffects must default to false");
 
   // トグル変更と保存
@@ -554,15 +554,15 @@ await asyncTest("画像同期の競合規則監査: 古い画像による上書�
   ok(h1 !== h3, "Different artwork DataURL must produce different hash");
 });
 
-await asyncTest("バージョン 1.12.1 / v1.12.1 が全ファイルで完全一致していること", async () => {
-  strictEqual(versionMod.APP_VERSION, "1.12.1");
-  strictEqual(versionMod.CACHE_VERSION, "v1.12.1");
+await asyncTest("バージョン 1.13.0 / v1.13.0 が全ファイルで完全一致していること", async () => {
+  strictEqual(versionMod.APP_VERSION, "1.13.0");
+  strictEqual(versionMod.CACHE_VERSION, "v1.13.0");
 
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "../package.json"), "utf-8"));
-  strictEqual(pkg.version, "1.12.1");
+  strictEqual(pkg.version, "1.13.0");
 
   const sw = fs.readFileSync(path.join(__dirname, "../sw.js"), "utf-8");
-  ok(sw.includes('const CACHE_VERSION = "v1.12.1";'));
+  ok(sw.includes('const CACHE_VERSION = "v1.13.0";'));
 });
 
 await asyncTest("共通 openModal / confirm / promptForm 回帰監査: actions/buttons形式、キャンセル、背景タップ、Esc、resolve1回・close1回、非同期action・例外保護、多重モーダル遷移が正常に動作すること", async () => {

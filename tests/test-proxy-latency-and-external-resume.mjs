@@ -217,10 +217,10 @@ test("drive-stream: Google CDN リダイレクト時に Authorization ヘッダ�
   ok(streamContent.includes("isCdnOrDifferentHost") || streamContent.includes("delete currentHeaders"), "Must strip Authorization header on CDN redirect");
 });
 
-test("drive-session: Cookie 属性が SameSite=Lax かつ Path=/api に限定され静的資産へ露出しないこと", () => {
+test("drive-session: Cookie 属性が SameSite=Lax かつ Path=/api/drive-stream に限定され他エンドポイントや静的資産へ露出しないこと", () => {
   const sessionContent = fs.readFileSync(path.join(__dirname, "../api/drive-session.js"), "utf-8");
   ok(sessionContent.includes("SameSite=Lax"), "Must be SameSite=Lax for CoreMedia audio requests");
-  ok(sessionContent.includes("Path=/api;"), "Must be Path=/api to restrict cookie to API endpoints");
+  ok(sessionContent.includes("Path=/api/drive-stream;"), "Must be Path=/api/drive-stream to restrict cookie to stream endpoint");
 });
 
 test("drive-stream: Cache-Control に private, no-store, no-transform が設定されていること", () => {

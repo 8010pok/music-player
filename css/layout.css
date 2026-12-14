@@ -19,13 +19,14 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 14px;
+  padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
   background: var(--bg-glass);
   backdrop-filter: blur(28px) saturate(190%);
   -webkit-backdrop-filter: blur(28px) saturate(190%);
   border-bottom: 1px solid var(--border-glass);
 }
-:root[data-theme="light"] .app-header {
+:root[data-theme="light"] .app-header,
+:root[data-resolved-theme="light"] .app-header {
   background: var(--bg-glass);
   border-bottom: 1px solid var(--border-glass);
 }
@@ -83,7 +84,7 @@ body {
   padding: 2px 10px;
   font-size: 11px;
   color: var(--accent);
-  background: rgba(255, 94, 126, 0.12);
+  background: var(--accent-soft);
   border: 1px solid var(--accent);
   border-radius: 999px;
   white-space: nowrap;
@@ -98,7 +99,7 @@ body {
 @media (max-width: 413px) {
   /* 小型 iPhone (SE / Pro など) ではヘッダー全体を圧縮:
      タイトル文字も少し小さくして、ピル領域を最大限確保する */
-  .app-header { padding: 10px 10px; gap: 6px; }
+  .app-header { padding: calc(10px + env(safe-area-inset-top)) 10px 10px; gap: 6px; }
   .app-title { font-size: 14px; letter-spacing: 0.02em; }
   .header-pills { gap: 4px; max-width: 70vw; }
   .status-pill { font-size: 10px; padding: 2px 8px; max-width: 45vw; }
@@ -155,7 +156,8 @@ body[data-route="player"] .view-root {
   border-top: 1px solid var(--border-glass);
   box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.45);
 }
-:root[data-theme="light"] .bottom-nav {
+:root[data-theme="light"] .bottom-nav,
+:root[data-resolved-theme="light"] .bottom-nav {
   background: var(--bg-glass);
   border-top: 1px solid var(--border-glass);
   box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.05);
@@ -230,7 +232,8 @@ body[data-route="player"] .view-root {
   user-select: none;
   transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease;
 }
-:root[data-theme="light"] .mini-player {
+:root[data-theme="light"] .mini-player,
+:root[data-resolved-theme="light"] .mini-player {
   background: var(--bg-glass);
   border: 1px solid var(--border-glass);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.10), 0 2px 6px rgba(0, 0, 0, 0.04);
@@ -250,7 +253,8 @@ body[data-route="player"] .view-root {
   pointer-events: none;
 }
 
-:root[data-theme="light"] .mini-progress-track {
+:root[data-theme="light"] .mini-progress-track,
+:root[data-resolved-theme="light"] .mini-progress-track {
   background: rgba(0, 0, 0, 0.08);
 }
 
@@ -335,8 +339,8 @@ body[data-route="player"] .mini-player {
 }
 
 .mini-btn {
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -351,7 +355,8 @@ body[data-route="player"] .mini-player {
   background: rgba(255, 255, 255, 0.08);
 }
 
-:root[data-theme="light"] .mini-btn:hover {
+:root[data-theme="light"] .mini-btn:hover,
+:root[data-resolved-theme="light"] .mini-btn:hover {
   background: rgba(0, 0, 0, 0.05);
 }
 
@@ -377,8 +382,8 @@ body[data-route="player"] .mini-player {
 .mini-btn#mini-play.is-loading { opacity: 0.75; cursor: wait; }
 
 .icon-btn {
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -400,7 +405,7 @@ body[data-route="player"] .mini-player {
 */
 .icon-btn.is-active {
   color: var(--accent);
-  background: rgba(255, 94, 126, 0.18);
+  background: var(--accent-soft);
   box-shadow: inset 0 0 0 1.5px var(--accent);
   position: relative;
 }
@@ -438,11 +443,26 @@ body[data-route="player"] .mini-player {
   border-radius: 8px;
   box-shadow: var(--shadow);
   font-size: 13px;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   animation: toast-in 0.2s ease;
 }
 
 .toast.is-err { border-color: var(--danger); }
 .toast.is-ok { border-color: var(--success); }
+.toast.is-warn { border-color: var(--warning); }
+
+.toast-action-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--accent-btn-bg, var(--accent));
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 
 @keyframes toast-in {
   from { transform: translateY(8px); opacity: 0; }
@@ -472,6 +492,7 @@ body[data-route="player"] .mini-player {
 }
 
 .modal {
+  position: relative;
   width: 100%;
   max-width: 440px;
   max-height: 90vh;
@@ -502,6 +523,7 @@ body[data-route="player"] .mini-player {
 
 .modal .modal-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   margin-top: 12px;
@@ -518,8 +540,8 @@ body[data-route="player"] .mini-player {
 
 .btn:hover { background: var(--bg-elev); }
 .btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-btn-bg, var(--accent));
+  border-color: var(--accent-btn-bg, var(--accent));
   color: #fff;
 }
 .btn.primary:hover { filter: brightness(1.05); }
@@ -569,11 +591,14 @@ body[data-route="player"] .mini-player {
     max-width: 720px;
     width: calc(100% - 16px);
   }
+  .mini-player:active {
+    transform: translateX(-50%) scale(0.985);
+  }
 
   /* アイコンボタン: タブレットでは少し大きくしてタップしやすく */
   .icon-btn {
-    width: 40px;
-    height: 40px;
+    width: 42px;
+    height: 42px;
     font-size: 18px;
   }
 }
@@ -583,14 +608,5 @@ body[data-route="player"] .mini-player {
     max-width: 1100px;
     margin: 0 auto;
     width: 100%;
-  }
-  /* 大画面でもナビ・ミニプレイヤーは中央寄せ最大720pxを維持
-     （min-width: 720px の指定を上書きしないよう同等値で再宣言） */
-  .mini-player {
-    left: 50%;
-    right: auto;
-    transform: translateX(-50%);
-    max-width: 720px;
-    width: calc(100% - 16px);
   }
 }

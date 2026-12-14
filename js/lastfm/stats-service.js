@@ -1278,17 +1278,17 @@ const PERMANENT_LASTFM_ERROR_CODES = new Set([2, 3, 4, 5, 6, 7, 9, 10, 13, 14, 1
  * 指数バックオフ付きリトライ（提案D）
  *   - 永続的 Last.fm エラーはリトライせず即座に break
  */
-async function withRetry(fn, { maxAttempts = 3, baseDelay = 4000, label = "" } = {}) {
+async function withRetry(fn, { maxAttempts = 3, baseDelay = 4000, label = "", runId = null } = {}) {
   let lastError;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    if (abortFlag) throw new Error("aborted");
+    if (abortFlag || (runId != null && isStaleRun(runId))) throw new Error("aborted");
     try {
       return await fn();
     } catch (err) {
       lastError = err;
       // ユーザー名スペルミスなど永続的エラーはリトライしても無駄
       if (err && PERMANENT_LASTFM_ERROR_CODES.has(err.code)) break;
-      if (attempt >= maxAttempts || abortFlag) break;
+      if (attempt >= maxAttempts || abortFlag || (runId != null && isStaleRun(runId))) break;
       // レート制限（Last.fm code 29 / HTTP 429）は通常の一時エラーより十分長く待つ。
       // また全リトライにジッタを加え、同時起動した複数セクションの再試行が一斉に
       // 発火して二次バーストを起こす（レート超過を悪化させる）のを防ぐ。
@@ -1298,6 +1298,7 @@ async function withRetry(fn, { maxAttempts = 3, baseDelay = 4000, label = "" } =
         : baseDelay * Math.pow(3, attempt - 1) + Math.floor(Math.random() * 500); // 通常: 4s→12s + 小ジッタ
       console.warn(`[stats-service] ${label} attempt ${attempt}/${maxAttempts} failed; retrying in ${delay}ms`, err);
       await sleep(delay);
+      if (abortFlag || (runId != null && isStaleRun(runId))) throw new Error("aborted");
     }
   }
   throw lastError;

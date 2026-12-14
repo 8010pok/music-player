@@ -21,16 +21,18 @@ const brokenAttempts = new Map();
  * @param {object} track  { id, artworkDataUrl?, artworkUrl?, artworkBlob? }
  * @returns {string|null}
  */
+const RASTER_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp|gif|avif|bmp);base64,/i;
+
 export function getArtworkUrl(track) {
   if (!track || !track.id) return null;
 
-  // 1. Base64 Data URL があれば最優先（revoke されず iOS Safari / PWA でも 100% 安定）
-  if (track.artworkDataUrl && typeof track.artworkDataUrl === "string" && track.artworkDataUrl.startsWith("data:")) {
+  // 1. Base64 ラスター画像 Data URL があれば最優先（SVG/HTML 等の非ラスター data: を除外）
+  if (track.artworkDataUrl && typeof track.artworkDataUrl === "string" && RASTER_DATA_URL_RE.test(track.artworkDataUrl)) {
     return track.artworkDataUrl;
   }
 
-  // 2. 外部 URL (Google Drive サムネイル / http / https) があれば返す
-  if (track.artworkUrl && typeof track.artworkUrl === "string" && (track.artworkUrl.startsWith("http://") || track.artworkUrl.startsWith("https://") || track.artworkUrl.startsWith("data:"))) {
+  // 2. 外部 URL は HTTPS または安全なラスター画像 Data URL のみ許可
+  if (track.artworkUrl && typeof track.artworkUrl === "string" && (track.artworkUrl.startsWith("https://") || RASTER_DATA_URL_RE.test(track.artworkUrl))) {
     return track.artworkUrl;
   }
 

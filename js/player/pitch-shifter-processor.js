@@ -63,18 +63,21 @@ export class PitchShifterCore {
     const channelCount = Math.min(input.length, output.length);
     const quantumSize = input[0].length;
 
-    // 原曲キー (0) のときは完全透過バイパス（無処理・CPU消費ゼロ）
+    // 原曲キー (0) のときは完全透過バイパス（モノラル入力→ステレオ出力時は R へ複製）
     if (this.semitones === 0) {
       for (let ch = 0; ch < channelCount; ch++) {
         output[ch].set(input[ch]);
+      }
+      if (input.length === 1 && output.length > 1) {
+        output[1].set(input[0]);
       }
       return true;
     }
 
     const inL = input[0];
-    const inR = channelCount > 1 ? input[1] : input[0];
+    const inR = input.length > 1 ? input[1] : input[0];
     const outL = output[0];
-    const outR = channelCount > 1 ? output[1] : null;
+    const outR = output.length > 1 ? output[1] : null;
 
     const bufL = this.delayBufferL;
     const bufR = this.delayBufferR;

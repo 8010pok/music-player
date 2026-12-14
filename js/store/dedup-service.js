@@ -196,8 +196,8 @@ export function scoreTrackQuality(track) {
   if (track.lyrics && track.lyrics.trim()) {
     score += 10;
   }
-  // 7. アートワークがある
-  if (track.artworkBlob) {
+  // 7. アートワークがある (artworkBlob または artworkDataUrl)
+  if (track.artworkBlob || track.artworkDataUrl) {
     score += 10;
   }
   // 8. 再生回数（最大20点）
@@ -294,6 +294,10 @@ export async function mergeAndDeduplicate(primary, duplicate, playlists = null) 
     patch.artworkBlob = duplicate.artworkBlob;
     primary.artworkBlob = duplicate.artworkBlob;
   }
+  if (!primary.artworkDataUrl && duplicate.artworkDataUrl) {
+    patch.artworkDataUrl = duplicate.artworkDataUrl;
+    primary.artworkDataUrl = duplicate.artworkDataUrl;
+  }
   if (!primary.driveFileId && duplicate.driveFileId) {
     patch.driveFileId = duplicate.driveFileId;
     primary.driveFileId = duplicate.driveFileId;
@@ -330,6 +334,10 @@ export async function mergeAndDeduplicate(primary, duplicate, playlists = null) 
         primary.fileSize = dupBlob.size;
         if (duplicate.normalized) {
           patch.normalized = true;
+          if (duplicate.normalizedType) {
+            patch.normalizedType = duplicate.normalizedType;
+            primary.normalizedType = duplicate.normalizedType;
+          }
           patch.normalizedGainDb = duplicate.normalizedGainDb;
           patch.normalizedAt = duplicate.normalizedAt;
           patch.originalRmsDb = duplicate.originalRmsDb;
@@ -352,21 +360,21 @@ export async function mergeAndDeduplicate(primary, duplicate, playlists = null) 
     await updateTrack(primary.id, patch);
   }
 
-  // プレイリストの参照更新（duplicate.id を primary.id に置換）
+  // プレイリストの参照更新（duplicate.id を primary.id に置換し、順序を保ったまま重複を完全除去）
   const allPl = playlists || (await getAllPlaylists().catch(() => []));
   for (const pl of allPl) {
     if (!Array.isArray(pl.trackIds)) continue;
     let modified = false;
+    const seen = new Set();
     const newTrackIds = [];
     for (const tid of pl.trackIds) {
-      if (tid === duplicate.id) {
-        // 重複曲の参照を primary.id に差し替える（既に primary.id がある場合は重複させない）
-        if (!newTrackIds.includes(primary.id)) {
-          newTrackIds.push(primary.id);
-        }
-        modified = true;
+      const mapped = tid === duplicate.id ? primary.id : tid;
+      if (tid === duplicate.id) modified = true;
+      if (!seen.has(mapped)) {
+        seen.add(mapped);
+        newTrackIds.push(mapped);
       } else {
-        newTrackIds.push(tid);
+        modified = true;
       }
     }
     if (modified) {
@@ -375,11 +383,15 @@ export async function mergeAndDeduplicate(primary, duplicate, playlists = null) 
     }
   }
 
-  // 再生中トラックが削除対象だった場合は primary に切り替え
+  // 再生中トラック・キュー内の参照を primary に切り替え
   const current = appState.get().currentTrack;
   if (current && current.id === duplicate.id) {
     appState.set({ currentTrack: primary });
   }
+  try {
+    const { replaceTrackInQueue } = await import("../player/audio-engine.js");
+    replaceTrackInQueue(duplicate.id, primary);
+  } catch {}
 
   // アートワークキャッシュ解放とトラック削除
   releaseArtwork(duplicate.id);

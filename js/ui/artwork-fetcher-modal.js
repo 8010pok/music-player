@@ -42,16 +42,16 @@ export async function openArtworkFetcherModal({ tracks = [], albumName = "", art
   container.style.cssText = "display:flex; flex-direction:column; gap:12px; max-height:75vh; overflow-y:auto;";
 
   container.innerHTML = `
-    <div style="font-size:0.88rem; color:var(--text-muted, #9ca3af); line-height:1.5;">
+    <div style="font-size:0.88rem; color:var(--fg-muted, #9ca3af); line-height:1.5;">
       💡 タイトル・アーティスト・メモ等のメタデータは変更せず、<strong>ジャケット画像（アートワーク）のみ</strong>を取得・差し替えます。
       対象: <strong>${tracks.length}曲</strong> (${escapeHtml(primaryTrack.title || "曲")}${tracks.length > 1 ? ` ほか${tracks.length - 1}曲` : ""})
     </div>
 
-    <div style="display:flex; align-items:center; gap:10px; padding:10px 12px; border-radius:8px; background:rgba(255,255,255,0.04); border:1px solid var(--border-color, rgba(255,255,255,0.12));">
+    <div style="display:flex; align-items:center; gap:10px; padding:10px 12px; border-radius:8px; background:rgba(255,255,255,0.04); border:1px solid var(--border, rgba(255,255,255,0.12));">
       <img id="art-local-preview" src="./icons/icon-192.png" alt="" style="width:52px; height:52px; border-radius:6px; object-fit:cover; display:none; flex-shrink:0;" />
       <div style="flex:1; min-width:0;">
         <div style="font-size:0.84rem; font-weight:600;">📁 端末から画像を選択 (JPEG / PNG / WebP)</div>
-        <div id="art-local-filename" style="font-size:0.76rem; color:var(--text-muted, #9ca3af); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">写真ライブラリやファイルから直接選択できます</div>
+        <div id="art-local-filename" style="font-size:0.76rem; color:var(--fg-muted, #9ca3af); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">写真ライブラリやファイルから直接選択できます</div>
       </div>
       <button type="button" class="btn" id="btn-art-local-file" style="white-space:nowrap; font-size:0.82rem; padding:6px 10px;">📁 画像を選択</button>
       <input type="file" id="art-local-file-input" accept="image/jpeg,image/png,image/webp,image/*" style="display:none;" />
@@ -62,10 +62,10 @@ export async function openArtworkFetcherModal({ tracks = [], albumName = "", art
       <button type="button" class="btn primary" id="art-search-btn">🔍 検索</button>
     </div>
 
-    <div id="art-search-status" style="font-size:0.84rem; color:var(--text-muted, #9ca3af); min-height:1.2em;"></div>
+    <div id="art-search-status" style="font-size:0.84rem; color:var(--fg-muted, #9ca3af); min-height:1.2em;"></div>
 
     <div id="art-results-grid" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(130px, 1fr)); gap:12px; min-height:120px;">
-      <div style="grid-column:1/-1; text-align:center; padding:24px 0; color:var(--text-muted, #9ca3af); font-size:0.88rem;">
+      <div style="grid-column:1/-1; text-align:center; padding:24px 0; color:var(--fg-muted, #9ca3af); font-size:0.88rem;">
         「検索」ボタンを押すか、「📁 画像を選択」から画像を選んでください
       </div>
     </div>
@@ -316,7 +316,7 @@ export async function openArtworkFetcherModal({ tracks = [], albumName = "", art
       if (candidates.length === 0) {
         if (statusEl) statusEl.textContent = "ジャケット画像が見つかりませんでした。キーワードを変更してお試しください。";
         if (gridEl) {
-          gridEl.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:24px 0; color:var(--text-muted, #9ca3af);">画像が見つかりませんでした</div>`;
+          gridEl.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:24px 0; color:var(--fg-muted, #9ca3af);">画像が見つかりませんでした</div>`;
         }
         return;
       }
@@ -330,10 +330,10 @@ export async function openArtworkFetcherModal({ tracks = [], albumName = "", art
           return `
             <div class="art-candidate-card" data-idx="${idx}" role="button" tabindex="0" style="display:flex; flex-direction:column; gap:4px; padding:6px; border-radius:8px; border:2px solid transparent; background:rgba(255,255,255,0.04); cursor:pointer; text-align:left; transition:all 0.15s ease;">
               <div style="aspect-ratio:1; border-radius:6px; overflow:hidden; background:#111;">
-                <img src="${escapeAttr(item.artworkUrl)}" alt="" loading="lazy" style="width:100%; height:100%; object-fit:cover;" onerror="this.src='./icons/icon-192.png'" />
+                <img src="${escapeAttr(item.artworkUrl)}" alt="" loading="lazy" style="width:100%; height:100%; object-fit:cover;" data-img-fallback="icon" />
               </div>
               <div style="font-size:0.78rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeAttr(title)}">${escapeHtml(title)}</div>
-              <div style="font-size:0.72rem; color:var(--text-muted, #9ca3af); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(artist)}</div>
+              <div style="font-size:0.72rem; color:var(--fg-muted, #9ca3af); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(artist)}</div>
               <div style="font-size:0.68rem; color:var(--accent, #60a5fa);">${escapeHtml(source)} (高解像度)</div>
             </div>
           `;
@@ -348,7 +348,7 @@ export async function openArtworkFetcherModal({ tracks = [], albumName = "", art
             if (localPreview) localPreview.style.display = "none";
             if (localFilename) {
               localFilename.textContent = "写真ライブラリやファイルから直接選択できます";
-              localFilename.style.color = "var(--text-muted, #9ca3af)";
+              localFilename.style.color = "var(--fg-muted, #9ca3af)";
             }
 
             gridEl.querySelectorAll(".art-candidate-card").forEach((c) => {

@@ -379,8 +379,8 @@ export async function setLoved(track, loved) {
   }
   const method = loved ? "track.love" : "track.unlove";
   await callPost(method, {
-    artist: track.artist || "",
-    track: track.title || "",
+    artist: sanitizeLastFmValue(track.artist || ""),
+    track: sanitizeLastFmValue(track.title || ""),
   }, apiKey, apiSecret, sessionKey);
   return true;
 }

@@ -132,7 +132,8 @@ async function runTests() {
   it("router.js でスクロール位置の保存と復元が実装されている", () => {
     const code = fs.readFileSync(path.join(__dirname, "../js/router.js"), "utf8");
     assert.match(code, /root\.addEventListener\("scroll",/);
-    assert.match(code, /root\.scrollTop = last\.scrollTop/);
+    assert.match(code, /window\.scrollTo\(0, pos\)/);
+    assert.match(code, /last\.scrollTop/);
   });
 
   it("view-library.js のタブ切り替え時に saveLastView が呼ばれる", () => {

@@ -23,6 +23,91 @@ const INVIDIOUS_INSTANCES = [
   "https://invidious.perennialte.ch",
 ];
 
+const YOUTUBE_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
+const SAVETUBE_CDN_RE = /^[a-z0-9-]+\.savetube\.vip$/i;
+
+export function isValidYouTubeId(id) {
+  return typeof id === "string" && YOUTUBE_ID_RE.test(id);
+}
+
+const INVIDIOUS_HOSTNAMES = new Set(
+  INVIDIOUS_INSTANCES.map((u) => {
+    try { return new URL(u).hostname.toLowerCase(); } catch { return ""; }
+  }).filter(Boolean)
+);
+
+/**
+ * 音声ストリーム中継先 URL の厳格な SSRF 防止検証
+ * - HTTPS のみ（HTTP ダウングレード・file: 等を拒否）
+ * - userinfo (user:pass@) 拒否
+ * - localhost / プライベート IP 拒否
+ * - *.googlevideo.com / *.savetube.vip / 登録済み Invidious ホストのみ許可
+ */
+export function isAllowedAudioStreamUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return false;
+  if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|0\.|\[::1\]|169\.254\.)/.test(host)) {
+    return false;
+  }
+  if (/^[a-z0-9.-]+\.googlevideo\.com$/.test(host)) return true;
+  if (/^[a-z0-9.-]+\.savetube\.vip$/.test(host)) return true;
+  if (INVIDIOUS_HOSTNAMES.has(host)) return true;
+  return false;
+}
+
+function isSafeAudioContentType(ct) {
+  const mime = String(ct || "").split(";")[0].trim().toLowerCase();
+  if (!mime) return true;
+  if (mime.startsWith("audio/")) return true;
+  if (mime === "application/octet-stream" || mime === "binary/octet-stream") return true;
+  if (mime === "video/mp4" || mime === "video/webm") return true;
+  return false;
+}
+
+function verifySameOrigin(req) {
+  const secFetchSite = req.headers.get("sec-fetch-site");
+  if (secFetchSite && secFetchSite === "cross-site") {
+    return { ok: false, allowOrigin: null };
+  }
+  const origin = req.headers.get("origin");
+  if (!origin) return { ok: true, allowOrigin: null };
+  try {
+    const originUrl = new URL(origin);
+    const reqUrl = new URL(req.url);
+    const reqHost = req.headers.get("host") || reqUrl.host;
+    if (originUrl.host !== reqHost) {
+      return { ok: false, allowOrigin: null };
+    }
+    const isLocal = originUrl.hostname === "localhost" || originUrl.hostname === "127.0.0.1";
+    if (!isLocal && originUrl.protocol !== "https:") {
+      return { ok: false, allowOrigin: null };
+    }
+    return { ok: true, allowOrigin: origin };
+  } catch {
+    return { ok: false, allowOrigin: null };
+  }
+}
+
+function baseHeaders(allowOrigin, extra = {}) {
+  const h = {
+    "X-Content-Type-Options": "nosniff",
+    ...extra,
+  };
+  if (allowOrigin) {
+    h["Access-Control-Allow-Origin"] = allowOrigin;
+    h["Vary"] = "Origin";
+  }
+  return h;
+}
+
 // Savetube 暗号化データの AES-128-CBC 復号
 async function decryptSavetubeData(encBase64) {
   const secretKeyHex = "C5D58EF67A7584E4A29F6C35BBC4EB12";
@@ -78,7 +163,9 @@ async function resolveSavetube(videoId) {
     });
     if (cdnRes.ok) {
       const { cdn } = await cdnRes.json();
-      if (cdn && !cdns.includes(cdn)) cdns.unshift(cdn);
+      if (typeof cdn === "string" && SAVETUBE_CDN_RE.test(cdn) && !cdns.includes(cdn)) {
+        cdns.unshift(cdn);
+      }
     }
   } catch (_) {}
 
@@ -347,16 +434,24 @@ async function resolveVideoInfo(videoId, log = null) {
 }
 
 export default async function handler(req) {
-  // CORS プリフライト対応
+  const originCheck = verifySameOrigin(req);
+  if (!originCheck.ok) {
+    return new Response(JSON.stringify({ error: "Forbidden: cross-origin requests rejected" }), {
+      status: 403,
+      headers: baseHeaders(null, { "Content-Type": "application/json" }),
+    });
+  }
+  const allowOrigin = originCheck.allowOrigin;
+
+  // CORS プリフライト対応（同一オリジンのみ許可）
   if (req.method === "OPTIONS") {
     return new Response(null, {
       status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
+      headers: baseHeaders(allowOrigin, {
         "Access-Control-Allow-Methods": "GET, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, Range",
         "Access-Control-Max-Age": "86400",
-      },
+      }),
     });
   }
 
@@ -365,9 +460,24 @@ export default async function handler(req) {
   const id = url.searchParams.get("id");
   const targetUrl = url.searchParams.get("url");
 
+  if (id && !isValidYouTubeId(id)) {
+    return new Response(JSON.stringify({ error: "不正な動画 ID です" }), {
+      status: 400,
+      headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
+    });
+  }
+
   // アクション 1: 音声ストリームのプロキシ中継 (action=stream)
   if (action === "stream") {
     let audioUrl = targetUrl;
+
+    // targetUrl が直接指定された場合は許可済み音声ホストのみ許可（SSRF / オープンプロキシ防止）
+    if (audioUrl && !isAllowedAudioStreamUrl(audioUrl)) {
+      return new Response(JSON.stringify({ error: "許可されていないストリーム URL です" }), {
+        status: 400,
+        headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
+      });
+    }
 
     // targetUrl が指定されていないが id が指定されている場合、音源 URL を直接解決
     if (!audioUrl && id) {
@@ -383,7 +493,7 @@ export default async function handler(req) {
       } catch (e) {
         return new Response(JSON.stringify({ error: `音源URL解決失敗: ${e.message}` }), {
           status: 502,
-          headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
+          headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
         });
       }
     }
@@ -391,7 +501,14 @@ export default async function handler(req) {
     if (!audioUrl) {
       return new Response(JSON.stringify({ error: "url または id パラメータが必要です" }), {
         status: 400,
-        headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
+        headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
+      });
+    }
+
+    if (!isAllowedAudioStreamUrl(audioUrl)) {
+      return new Response(JSON.stringify({ error: "解決された音源 URL は許可ドメイン外です" }), {
+        status: 502,
+        headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
       });
     }
 
@@ -401,22 +518,67 @@ export default async function handler(req) {
         "Referer": "https://save-tube.com/",
       };
       const rangeHeader = req.headers.get("range");
-      if (rangeHeader) {
-        fetchHeaders["Range"] = rangeHeader;
+      if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader.trim())) {
+        fetchHeaders["Range"] = rangeHeader.trim();
       }
 
-      const remoteRes = await fetch(audioUrl, {
-        headers: fetchHeaders,
-      });
+      let currentUrl = audioUrl;
+      let remoteRes = null;
+      const MAX_REDIRECTS = 3;
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        remoteRes = await fetch(currentUrl, {
+          headers: fetchHeaders,
+          redirect: "manual",
+        });
+        if ([301, 302, 303, 307, 308].includes(remoteRes.status)) {
+          if (hop >= MAX_REDIRECTS) {
+            return new Response(JSON.stringify({ error: "リダイレクト回数が上限を超えました" }), {
+              status: 502,
+              headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
+            });
+          }
+          const loc = remoteRes.headers.get("location");
+          if (!loc) break;
+          let resolvedLoc;
+          try {
+            resolvedLoc = new URL(loc, currentUrl).href;
+          } catch {
+            return new Response(JSON.stringify({ error: "不正なリダイレクト先です" }), {
+              status: 502,
+              headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
+            });
+          }
+          if (!isAllowedAudioStreamUrl(resolvedLoc)) {
+            return new Response(JSON.stringify({ error: "リダイレクト先が許可ドメイン外です" }), {
+              status: 502,
+              headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
+            });
+          }
+          currentUrl = resolvedLoc;
+          continue;
+        }
+        break;
+      }
+
+      const rawCt = remoteRes.headers.get("content-type") || "audio/mpeg";
+      if (!isSafeAudioContentType(rawCt)) {
+        return new Response(JSON.stringify({ error: "音声以外のレスポンスは中継できません" }), {
+          status: 502,
+          headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
+        });
+      }
 
       const responseHeaders = new Headers();
-      responseHeaders.set("Access-Control-Allow-Origin", "*");
+      if (allowOrigin) {
+        responseHeaders.set("Access-Control-Allow-Origin", allowOrigin);
+        responseHeaders.set("Vary", "Origin");
+      }
       responseHeaders.set("Access-Control-Allow-Headers", "Content-Type, Range");
       responseHeaders.set("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges");
+      responseHeaders.set("X-Content-Type-Options", "nosniff");
+      responseHeaders.set("Content-Disposition", "attachment");
       responseHeaders.set("Accept-Ranges", "bytes");
-
-      const ct = remoteRes.headers.get("content-type") || "audio/mpeg";
-      responseHeaders.set("Content-Type", ct);
+      responseHeaders.set("Content-Type", rawCt);
 
       const cl = remoteRes.headers.get("content-length");
       if (cl) responseHeaders.set("Content-Length", cl);
@@ -424,7 +586,7 @@ export default async function handler(req) {
       const cr = remoteRes.headers.get("content-range");
       if (cr) responseHeaders.set("Content-Range", cr);
 
-      responseHeaders.set("Cache-Control", "public, max-age=3600");
+      responseHeaders.set("Cache-Control", "private, max-age=3600");
 
       return new Response(remoteRes.body, {
         status: remoteRes.status,
@@ -433,7 +595,7 @@ export default async function handler(req) {
     } catch (e) {
       return new Response(JSON.stringify({ error: `ストリーム取得エラー: ${e.message}` }), {
         status: 502,
-        headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
+        headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
       });
     }
   }
@@ -442,7 +604,7 @@ export default async function handler(req) {
   if (!id) {
     return new Response(JSON.stringify({ error: "id パラメータが必要です" }), {
       status: 400,
-      headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
+      headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
     });
   }
 
@@ -453,16 +615,15 @@ export default async function handler(req) {
     const payload = url.searchParams.get("debug") === "1" ? { ...info, debugStageLog: stageLog } : info;
     return new Response(JSON.stringify(payload), {
       status: 200,
-      headers: {
+      headers: baseHeaders(allowOrigin, {
         "Content-Type": "application/json",
-        "Access-Control-Allow-Origin": "*",
-        "Cache-Control": "public, max-age=1800",
-      },
+        "Cache-Control": "private, max-age=1800",
+      }),
     });
   } catch (e) {
     return new Response(JSON.stringify({ error: e.message }), {
       status: 502,
-      headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
+      headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
     });
   }
 }

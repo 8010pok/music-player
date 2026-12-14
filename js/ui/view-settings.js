@@ -16,7 +16,8 @@
 
 import { APP_VERSION, CACHE_VERSION } from "../version.js";
 import { appState } from "../state.js";
-import { getPublic, setPublic, getSecret, classifyAuth } from "../store/settings.js";
+import { getPublic, setPublic, getSecret, clearSecret, clearPublic, classifyAuth } from "../store/settings.js";
+import { clearTombstones } from "../store/tombstone.js";
 import { prepareAuthorization, completeAuthorization, setReadOnlyKey, signOut, checkReadOnlyKey, verifySession, getAuth } from "../lastfm/auth.js";
 import { connectListenBrainz, disconnectListenBrainz, getLastLbDiag } from "../listenbrainz/listenbrainz.js";
 import { count as queueCount, wipeQueue } from "../store/queue-db.js";
@@ -29,7 +30,7 @@ import { toast, confirm, promptForm, escapeHtml, escapeAttr } from "./components
 import { releaseAllArtwork } from "./artwork-cache.js";
 import { isDriveConnected, disconnectDrive, openDriveImportModal, getDriveStreamSessionStatus, switchDriveAccount, getDriveToken, testConnection as testDriveConnection } from "../gdrive/drive-service.js";
 import { openYouTubeDownloadModal } from "./youtube-modal.js";
-import { shareOrDownloadLibrary, importLibraryData, exportLibraryToDrive, importLibraryFromDrive, getDriveSyncFileInfo } from "../store/sync-service.js";
+import { shareOrDownloadLibrary, importLibraryData, exportLibraryToDrive, importLibraryFromDrive, getDriveSyncFileInfo, sanitizeCustomInvidiousUrl } from "../store/sync-service.js";
 import { findDuplicateGroups, cleanDuplicateTracks } from "../store/dedup-service.js";
 // 属性値のエスケープは escapeHtml で代用 (quote/&/</> をエスケープ)
 // escapeAttr は components.js から import 済み
@@ -521,19 +522,39 @@ export async function mount(root) {
     //   wipeLibrary/wipeQueue が throw した場合に signOut がスキップされ、
     //   confirm で約束した「認証情報を削除」が果たされない。signOut は同期かつ
     //   localStorage/state 操作のみで IDB に依存しないため、先に確実に実行する。
-    signOut();
-    // 進行中の認証フロー(prepare 済みトークン等)も破棄する(全削除後に旧トークンで再認証できる
-    //   ステイル状態を残さない。btn-unauth と同じ後始末)。
+    await signOut();
+    await disconnectDrive().catch(() => {});
+    await disconnectListenBrainz().catch(() => {});
+    clearSecret();
+    clearPublic();
+    clearTombstones();
+    try {
+      if (typeof localStorage !== "undefined") {
+        const removeKeys = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && (k.startsWith("music-player") || k.startsWith("music_player") || k.startsWith("gdrive_"))) {
+            removeKeys.push(k);
+          }
+        }
+        removeKeys.forEach((k) => localStorage.removeItem(k));
+      }
+      if (typeof sessionStorage !== "undefined") {
+        sessionStorage.clear();
+      }
+    } catch {}
+    // 進行中の認証フロー(prepare 済みトークン等)も破棄する
     pendingToken = pendingApiKey = pendingApiSecret = pendingAuthorizeUrl = null;
-    // ★ ライブラリ/キュー/統計キャッシュ/統計スナップショットは独立した別 IndexedDB なので、
-    //   逐次 await だと前段(例: wipeLibrary)の失敗で後段(wipeQueue/統計消去)がスキップされ
-    //   「消したはずのデータが残る」。Promise.allSettled で全て独立に実行し、いずれか失敗なら
-    //   その旨を通知する(部分削除を無通知にしない / 片方の失敗で他方の削除機会を奪わない)。
     const wipeResults = await Promise.allSettled([
       wipeLibrary(),
       wipeQueue(),
       clearStatsCache(),   // 統計キャッシュ消去
       wipeStats(),         // 統計スナップショット消去
+      (typeof caches !== "undefined"
+        ? caches.keys().then((keys) => Promise.all(
+            keys.filter((k) => k.startsWith("api-") || k.startsWith("img-")).map((k) => caches.delete(k))
+          ))
+        : Promise.resolve()),
     ]);
     // キュー件数バッジ同期は純粋な表示更新なので best-effort（削除成否には影響させない）。
     await refreshBadge().catch(() => {});
@@ -757,7 +778,20 @@ export async function mount(root) {
   });
 
   refs.customInvidiousInput?.addEventListener("change", () => {
-    setPublic({ customInvidiousUrl: refs.customInvidiousInput.value.trim() });
+    const raw = refs.customInvidiousInput.value.trim();
+    if (!raw) {
+      setPublic({ customInvidiousUrl: "" });
+      toast("カスタム Invidious URL をクリアしました", "ok");
+      return;
+    }
+    const clean = sanitizeCustomInvidiousUrl(raw);
+    if (!clean) {
+      toast("有効な https:// URL を入力してください", "err");
+      refs.customInvidiousInput.value = getPublic().customInvidiousUrl || "";
+      return;
+    }
+    refs.customInvidiousInput.value = clean;
+    setPublic({ customInvidiousUrl: clean });
     toast("カスタム Invidious URL を保存しました", "ok");
   });
 
@@ -1051,14 +1085,14 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
               <div class="label">スクロブルを有効にする</div>
               <div class="help">再生条件（30 秒以上の曲を 50% or 4 分再生）を満たした曲を Last.fm に送信</div>
             </div>
-            <label class="switch"><input type="checkbox" id="scrobble-chk" ${pub.scrobbleEnabled !== false ? "checked" : ""} /><span class="slider"></span></label>
+            <label class="switch"><input type="checkbox" role="switch" aria-label="スクロブルを有効にする" id="scrobble-chk" ${pub.scrobbleEnabled !== false ? "checked" : ""} /><span class="slider"></span></label>
           </div>
           <div class="settings-row">
             <div>
               <div class="label">Now Playing 通知を送る</div>
               <div class="help">再生開始時に「今聴いている曲」を Last.fm へ通知</div>
             </div>
-            <label class="switch"><input type="checkbox" id="nowplaying-chk" ${pub.nowPlayingEnabled !== false ? "checked" : ""} /><span class="slider"></span></label>
+            <label class="switch"><input type="checkbox" role="switch" aria-label="Now Playing 通知を送る" id="nowplaying-chk" ${pub.nowPlayingEnabled !== false ? "checked" : ""} /><span class="slider"></span></label>
           </div>
           <div class="settings-row">
             <div>
@@ -1120,7 +1154,7 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
             </div>
           </div>
           <div class="settings-row">
-            <input type="password" id="lb-token-input" style="flex:1; height: 32px; font-size: 12px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--fg);" placeholder="ListenBrainz ユーザートークン" autocomplete="off" />
+            <input type="password" id="lb-token-input" aria-label="ListenBrainz ユーザートークン" style="flex:1; height: 32px; font-size: 12px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--fg);" placeholder="ListenBrainz ユーザートークン" autocomplete="off" />
             <button class="btn primary" id="btn-lb-connect">接続</button>
           </div>
         `}
@@ -1139,7 +1173,7 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
                           <div>現在のGoogleアカウント: <strong id="gdrive-current-account" style="color:var(--fg);">${escapeHtml(accountLabel || "確認中…")}</strong></div>`;
                 }
                 if (accountLabel) {
-                  return `<div>状態: <span style="color:#eab308; font-weight:600;">● 未接続（トークン期限切れ）</span></div>
+                  return `<div>状態: <span style="color:var(--warning); font-weight:600;">● 未接続（トークン期限切れ）</span></div>
                           <div>前回の接続アカウント: <strong id="gdrive-current-account" style="color:var(--fg);">${escapeHtml(accountLabel)}</strong></div>`;
                 }
                 return `<div>状態: <span style="color:var(--fg-muted);">○ 未接続</span></div>
@@ -1164,17 +1198,17 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
             <div class="label">再生時に自動キャッシュ</div>
             <div class="help">Google Drive の曲を再生した際、音源を端末（IndexedDB）に保存します。<br/><span style="color:var(--accent);">※ OFF にすると本体ストレージ消費ゼロ（純粋なオンデマンド再生）になります。</span></div>
           </div>
-          <label class="switch"><input type="checkbox" id="gdrive-autocache-chk" ${pub.gdriveAutoCache !== false ? "checked" : ""} /><span class="slider"></span></label>
+          <label class="switch"><input type="checkbox" role="switch" aria-label="再生時に自動キャッシュ" id="gdrive-autocache-chk" ${pub.gdriveAutoCache !== false ? "checked" : ""} /><span class="slider"></span></label>
         </div>
         <div class="settings-row">
           <div>
             <div class="label" style="display:flex; align-items:center; gap:6px;">
               <span>Drive 高速ストリーミング中継</span>
-              <span style="font-size:11px; padding:1px 5px; border-radius:4px; background:rgba(234,179,8,0.2); color:#eab308; font-weight:700;">Beta (検証用)</span>
+              <span style="font-size:11px; padding:1px 5px; border-radius:4px; background:var(--accent-soft); color:var(--warning); font-weight:700;">推奨</span>
             </div>
-            <div class="help">未キャッシュ音源の全量ダウンロード待機をスキップし、同一オリジン Range 中継で再生開始します。(デフォルト: OFF)</div>
+            <div class="help">未キャッシュ音源の全量ダウンロード待機をスキップし、同一オリジン Range 中継で安全に再生開始します。(デフォルト: ON)</div>
           </div>
-          <label class="switch"><input type="checkbox" id="gdrive-proxy-stream-chk" ${pub.driveProxyStreamEnabled === true ? "checked" : ""} /><span class="slider"></span></label>
+          <label class="switch"><input type="checkbox" role="switch" aria-label="Drive 高速ストリーミング中継" id="gdrive-proxy-stream-chk" ${pub.driveProxyStreamEnabled === true ? "checked" : ""} /><span class="slider"></span></label>
         </div>
         ${pub.driveProxyStreamEnabled ? `
         <div class="settings-row" id="gdrive-proxy-session-row" style="background:rgba(255,255,255,0.03); border-radius:8px; padding:10px 12px; margin-top:-4px;">
@@ -1263,7 +1297,7 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
             </div>
           </div>
         ` : `
-          <div style="font-size: 11px; color: var(--fg-muted); margin-bottom: 12px; line-height: 1.4; background: var(--bg-surface); padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border-color);">
+          <div style="font-size: 11px; color: var(--fg-muted); margin-bottom: 12px; line-height: 1.4; background: var(--bg-elev); padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border);">
             💡 <strong>Google Drive に接続すると:</strong> AirDrop やファイル操作不要で、ボタン1つで iPad ↔ iPhone 間をクラウド同期できるようになります。
           </div>
         `}
@@ -1313,7 +1347,7 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
             <div class="label">テーマ</div>
             <div class="help">システム連動 / ダーク / ライト</div>
           </div>
-          <select id="theme-sel">
+          <select id="theme-sel" aria-label="テーマ選択">
             <option value="system">システム連動</option>
             <option value="dark">ダーク</option>
             <option value="light">ライト</option>
@@ -1329,14 +1363,14 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
             <div class="label">オーディオエフェクトを有効化（実験的）</div>
             <div class="help">有効にするとイコライザ・各種エフェクトが使えるようになります。<br/>※ AudioContext を音声経路に挟むため、iOS ではロック画面再生が停止する場合があります。<br/>※ 一度有効化すると、ページを再読込する（アプリを再起動）するまで内部接続は戻りません（OFF にしてもパラメータを中立にしてバイパスする形）。</div>
           </div>
-          <label class="switch"><input type="checkbox" id="fx-chk" /><span class="slider"></span></label>
+          <label class="switch"><input type="checkbox" role="switch" aria-label="オーディオエフェクトを有効化" id="fx-chk" /><span class="slider"></span></label>
         </div>
         <div class="settings-row">
           <div>
             <div class="label">ギャップレス再生（実験的）</div>
             <div class="help">次の曲を待機中のプレイヤーに先読みし、曲のつなぎ目の無音をなくします（ローカル／キャッシュ済み曲のみ）。<br/>※ オーディオエフェクトやキーチェンジ使用時は自動で無効になります。</div>
           </div>
-          <label class="switch"><input type="checkbox" id="gapless-chk" ${pub.enableGaplessStandby !== false ? "checked" : ""} /><span class="slider"></span></label>
+          <label class="switch"><input type="checkbox" role="switch" aria-label="ギャップレス再生" id="gapless-chk" ${pub.enableGaplessStandby !== false ? "checked" : ""} /><span class="slider"></span></label>
         </div>
 
         ${pub.enableAudioEffects ? renderEffectsControls(pub, outputSupported, outputDevices) : `<div class="help" style="font-size:11px;color:var(--fg-muted);margin-top:8px;">エフェクトを有効化すると、10バンドEQ・プリアンプ・低音ブースト・コンプレッサー・ヴォーカル除去・ノイズ除去・ステレオ幅・パン・モノラル化${outputSupported ? "・出力デバイス選択" : ""}が表示されます。</div>`}

@@ -56,12 +56,48 @@ export const SYNC_SCHEMA_VERSION = 4; // スキーマ v4: アートワーク重�
  * @param {any} val
  * @returns {boolean}
  */
+const RASTER_ARTWORK_DATAURL_RE = /^data:image\/(jpeg|jpg|png|webp|gif|avif|bmp);base64,/i;
+
 export function isValidArtworkDataUrl(val) {
   if (typeof val !== "string") return false;
-  if (!val.startsWith("data:image/")) return false;
+  if (!RASTER_ARTWORK_DATAURL_RE.test(val)) return false;
   const MAX_ARTWORK_DATAURL_LENGTH = 15 * 1024 * 1024;
   if (val.length > MAX_ARTWORK_DATAURL_LENGTH) return false;
   return true;
+}
+
+export function sanitizeCustomInvidiousUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== "https:") return "";
+    if (u.username || u.password) return "";
+    return u.origin;
+  } catch {
+    return "";
+  }
+}
+
+const ALLOWED_SYNC_TRACK_FIELDS = [
+  "id", "title", "artist", "album", "albumArtist", "trackNo", "discNo", "year", "genre",
+  "duration", "format", "extension", "bitrate", "sampleRate", "channels", "fileSize", "size",
+  "originalName", "fileName", "hash", "driveFileId", "source", "memo", "loved", "playCount",
+  "lastPlayedAt", "addedAt", "updatedAt", "artworkUpdatedAt", "_noEmbeddedArt", "userEdited",
+  "keyShift", "order", "manualOrder", "lyrics", "syncedLyrics", "lrc",
+  "normalizedRmsDb", "normalizedPeakDb", "normalizedGainDb", "normalizedType", "normalizedAt",
+  "youtubeId", "mimeType",
+];
+
+function sanitizeIncomingTrack(raw) {
+  const clean = {};
+  for (const k of ALLOWED_SYNC_TRACK_FIELDS) {
+    if (Object.hasOwn(raw, k) && raw[k] !== undefined) {
+      clean[k] = raw[k];
+    }
+  }
+  return clean;
 }
 
 /**
@@ -312,7 +348,7 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
     let incomingArt = null;
     if (typeof incoming.artworkDataUrl === "string" && isValidArtworkDataUrl(incoming.artworkDataUrl)) {
       incomingArt = incoming.artworkDataUrl;
-    } else if (typeof incoming.artworkId === "string" && artworksDict && typeof artworksDict === "object") {
+    } else if (typeof incoming.artworkId === "string" && artworksDict && typeof artworksDict === "object" && Object.hasOwn(artworksDict, incoming.artworkId)) {
       const candidate = artworksDict[incoming.artworkId];
       if (typeof candidate === "string" && isValidArtworkDataUrl(candidate)) {
         incomingArt = candidate;
@@ -488,11 +524,8 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
       tracksToPut.push({ track: merged });
       updatedCount++;
     } else {
-      // 新規曲:
-      // Google Drive 音源なら driveFileId を持つため、インポート先端末でもそのまま再生可能
-      const newTrack = { ...incoming };
-      delete newTrack.artworkBlob; // 破損した {} を除去
-      delete newTrack.artworkId;
+      // 新規曲: 許可リストに基づくフィールドのみ取り込み、任意プロパティ注入を防ぐ
+      const newTrack = sanitizeIncomingTrack(incoming);
       if (incomingArt && isValidArtworkDataUrl(incomingArt)) {
         newTrack.artworkDataUrl = incomingArt;
       } else {
@@ -543,7 +576,14 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
 
       const curPl = existingPlMap.get(pl.id);
       if (!curPl || (pl.updatedAt || 0) >= (curPl.updatedAt || 0)) {
-        await savePlaylist(pl);
+        const cleanPl = {
+          id: String(pl.id),
+          name: String(pl.name),
+          trackIds: Array.isArray(pl.trackIds) ? pl.trackIds.filter((tid) => typeof tid === "string") : [],
+          createdAt: typeof pl.createdAt === "number" ? pl.createdAt : Date.now(),
+          updatedAt: typeof pl.updatedAt === "number" ? pl.updatedAt : Date.now(),
+        };
+        await savePlaylist(cleanPl);
         playlistsCount++;
       }
     }
@@ -554,7 +594,10 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
     const patch = {};
     if (data.settings.gdriveClientId) patch.gdriveClientId = data.settings.gdriveClientId;
     if (typeof data.settings.gdriveAutoCache === "boolean") patch.gdriveAutoCache = data.settings.gdriveAutoCache;
-    if (data.settings.customInvidiousUrl) patch.customInvidiousUrl = data.settings.customInvidiousUrl;
+    if (data.settings.customInvidiousUrl) {
+      const safeInv = sanitizeCustomInvidiousUrl(data.settings.customInvidiousUrl);
+      if (safeInv) patch.customInvidiousUrl = safeInv;
+    }
     setPublic(patch);
   }
 

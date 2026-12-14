@@ -230,6 +230,9 @@ await test("fetchFolderAudioFilesRecursive: 403 権限不足 (SERVICE_DISABLED) 
   const mockSleepCalls = [];
 
   globalThis.fetch = async (url) => {
+    if (String(url).includes("/api/drive-session")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
     fetchCount++;
     return {
       ok: false,
@@ -266,6 +269,9 @@ await test("fetchFolderAudioFilesRecursive: 403 レート制限 (rateLimitExceed
   const mockSleepCalls = [];
 
   globalThis.fetch = async (url) => {
+    if (String(url).includes("/api/drive-session")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
     fetchCount++;
     if (fetchCount === 1) {
       return {
@@ -310,6 +316,9 @@ await test("fetchFolderAudioFilesRecursive: 429 Too Many Requests の Retry-Afte
   const mockSleepCalls = [];
 
   globalThis.fetch = async (url) => {
+    if (String(url).includes("/api/drive-session")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
     fetchCount++;
     if (fetchCount === 1) {
       return {

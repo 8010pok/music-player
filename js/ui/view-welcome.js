@@ -89,7 +89,7 @@ function render({ isIOS, isAndroid, isStandalone, canInstall }) {
     <section class="welcome-view">
       <div class="welcome-hero">
         <img class="welcome-icon" src="./icons/icon-192.png" alt="MUSIC-PLAYER" />
-        <h1 class="welcome-title">MUSIC-PLAYER</h1>
+        <h2 class="welcome-title">MUSIC-PLAYER</h2>
         <p class="welcome-tagline">ローカル音源を再生し、Last.fm にスクロブル＆統計を表示する PWA</p>
         ${isStandalone ? `
           <p class="welcome-installed-note">既にインストール済みのようです。下のナビからご利用ください。</p>

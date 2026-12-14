@@ -17,7 +17,7 @@
  */
 
 import { appState } from "../state.js";
-import { getAudioElement } from "./audio-engine.js";
+import { getAudioElement, isDirectStreamingActive } from "./audio-engine.js";
 
 let canvas = null;
 let ctx = null;
@@ -138,10 +138,10 @@ export async function decodePcmForVisualization(blob) {
     // 1ch / 1サンプル / 44.1kHz の最小オフライン文脈。decodeAudioData は
     // この sampleRate へリサンプルした AudioBuffer を返す(可視化用途では十分)。
     const ac = new OfflineCtx(1, 1, 44100);
-    const audioBuf = await ac.decodeAudioData(buf.slice(0));
+    const audioBuf = await ac.decodeAudioData(buf);
     // デコード中に新しい要求が来ていたら、その曲の PCM を壊さないよう破棄
     if (myToken !== decodeToken) return;
-    pcm = audioBuf.getChannelData(0).slice(); // コピー（Float32Array）
+    pcm = audioBuf.getChannelData(0);
     sampleRate = audioBuf.sampleRate;
     pcmCoversFull = true;
   } catch (e) {
@@ -153,12 +153,19 @@ export async function decodePcmForVisualization(blob) {
   }
 }
 
+let cachedGrad = null;
+let cachedGradH = 0;
+let cachedGradTheme = "";
+const pcmBinData = new Float32Array(48);
+const fallbackBinData = new Float32Array(24);
+
 function resizeCanvas() {
   if (!canvas) return;
   const dpr = window.devicePixelRatio || 1;
   const r = canvas.getBoundingClientRect();
   canvas.width = Math.max(1, Math.floor(r.width * dpr));
   canvas.height = Math.max(1, Math.floor(r.height * dpr));
+  cachedGrad = null;
 }
 
 function onVisibilityChange() {
@@ -212,12 +219,9 @@ function draw() {
     return;
   }
 
-  // ★ stream-audio-el (未キャッシュGoogle Driveダイレクトストリーミング再生時):
-  // CORS 制約による無音化を防ぐため、Web Audio API (createMediaElementSource / AnalyserNode) には
-  // 一切接続しない。実波形・周波数スペクトラム・RMS・Peak の算出・更新は停止（0減衰）とし、
-  // 安全なフォールバックプレースホルダー表示を描画する。
-  // （再生位置 currentTime 表示やシーク処理は getAudioElement() 経由で正常に継続される）
-  if (curEl && curEl.id === "stream-audio-el") {
+  // ★ 未キャッシュ Google Drive ダイレクト／プロキシストリーミング時のみプレースホルダー表示
+  //    ギャップレス待機要素で再生中のローカル／キャッシュ済み曲 (sourceType === "cached_blob") は実波形を描画
+  if (isDirectStreamingActive()) {
     decayBars();
     drawStreamingPlaceholder(w, h);
     return;
@@ -265,8 +269,7 @@ function drawStreamingPlaceholder(w, h) {
  * @returns {{ isStreaming: boolean, hasPcm: boolean, webAudioConnected: boolean, active: boolean }}
  */
 export function getVisualizerState() {
-  const curEl = (typeof getAudioElement === "function" ? getAudioElement() : null) || audioEl;
-  const isStreaming = !!(curEl && curEl.id === "stream-audio-el");
+  const isStreaming = isDirectStreamingActive();
   return {
     isStreaming,
     hasPcm: !!(pcm && pcmCoversFull),
@@ -306,7 +309,6 @@ function drawFromPcm(w, h) {
   // 簡易レベルバー（窓内の時間波形を等幅の連続ブロックに分割し、各ブロックの RMS を算出する。
   //   周波数変換=DFT ではなく、対数ビン分割でもない=線形等幅。可視化用途のみ）
   const bins = 48;
-  const binData = new Float32Array(bins);
   const blockSize = Math.floor(windowSize / bins);
   for (let b = 0; b < bins; b++) {
     let s = 0;
@@ -314,10 +316,10 @@ function drawFromPcm(w, h) {
       const v = slice[b * blockSize + i] || 0;
       s += v * v;
     }
-    binData[b] = Math.sqrt(s / blockSize);
+    pcmBinData[b] = Math.sqrt(s / blockSize);
   }
 
-  drawBars(binData, w, h);
+  drawBars(pcmBinData, w, h);
 }
 
 /**
@@ -326,11 +328,10 @@ function drawFromPcm(w, h) {
 function drawFallback(w, h) {
   const t = performance.now() / 800;
   const bins = 24;
-  const binData = new Float32Array(bins);
   for (let i = 0; i < bins; i++) {
-    binData[i] = 0.15 + 0.35 * (0.5 + 0.5 * Math.sin(t + i * 0.4));
+    fallbackBinData[i] = 0.15 + 0.35 * (0.5 + 0.5 * Math.sin(t + i * 0.4));
   }
-  drawBars(binData, w, h);
+  drawBars(fallbackBinData, w, h);
   // メータも適当に動かす
   const fakeRms = 0.2 + 0.1 * Math.sin(t);
   updateBars(fakeRms, fakeRms + 0.1);
@@ -339,11 +340,17 @@ function drawFallback(w, h) {
 function drawBars(binData, w, h) {
   const n = binData.length;
   const barW = w / n;
-  const cs = getComputedStyle(document.documentElement);
-  const grad = ctx.createLinearGradient(0, h, 0, 0);
-  grad.addColorStop(0, cs.getPropertyValue("--success").trim() || "#57d18a");
-  grad.addColorStop(1, cs.getPropertyValue("--accent").trim() || "#ff5e7e");
-  ctx.fillStyle = grad;
+  const themeKey = `${document.documentElement.dataset.resolvedTheme || document.documentElement.dataset.theme || ""}`;
+  if (!cachedGrad || cachedGradH !== h || cachedGradTheme !== themeKey) {
+    const cs = getComputedStyle(document.documentElement);
+    const grad = ctx.createLinearGradient(0, h, 0, 0);
+    grad.addColorStop(0, cs.getPropertyValue("--success").trim() || "#30d158");
+    grad.addColorStop(1, cs.getPropertyValue("--accent").trim() || "#fa2d55");
+    cachedGrad = grad;
+    cachedGradH = h;
+    cachedGradTheme = themeKey;
+  }
+  ctx.fillStyle = cachedGrad;
   for (let i = 0; i < n; i++) {
     // 線形ゲイン(×3)で強調し 1.0 にクランプ（対数スケールではない）
     const v = Math.min(1, binData[i] * 3);

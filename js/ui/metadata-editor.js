@@ -46,24 +46,24 @@ export function editTrackMetadata(track, onUpdated) {
 
     body.innerHTML = `
       <!-- MusicBrainz / iTunes 自動検索ボックス -->
-      <div style="background: var(--bg-surface); padding: 10px; border-radius: 8px; border: 1px solid var(--border-color); margin-bottom: 12px;">
+      <div style="background: var(--bg-elev); padding: 10px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 12px;">
         <div style="font-size: 11px; font-weight: 600; color: var(--accent); margin-bottom: 6px;">
           🌐 メタデータを自動検索 (MusicBrainz / iTunes 日本ストア優先)
         </div>
         <div style="display: flex; gap: 6px;">
-          <input type="text" id="meta-search-input" value="${escapeAttr(initialQuery)}" placeholder="曲名やアーティスト名を入力…" style="flex: 1; font-size: 12px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--fg);" />
+          <input type="text" id="meta-search-input" value="${escapeAttr(initialQuery)}" placeholder="曲名やアーティスト名を入力…" style="flex: 1; font-size: 12px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg);" />
           <button type="button" class="btn primary" id="btn-meta-search" style="padding: 4px 10px; font-size: 12px; white-space: nowrap;">検索</button>
         </div>
         <div id="meta-search-results" style="max-height: 180px; overflow-y: auto; margin-top: 8px; display: none;"></div>
       </div>
 
       <!-- ジャケット写真プレビュー & 変更 -->
-      <div class="modal-row" style="margin-bottom: 12px; background: var(--bg-surface); padding: 10px; border-radius: 8px; border: 1px solid var(--border-color);">
+      <div class="modal-row" style="margin-bottom: 12px; background: var(--bg-elev); padding: 10px; border-radius: 8px; border: 1px solid var(--border);">
         <label style="font-size: 11px; font-weight: 600; color: var(--accent); margin-bottom: 8px; display: block;">
           🖼 ジャケット画像
         </label>
         <div style="display: flex; align-items: center; gap: 12px;">
-          <div id="meta-track-art-box" style="width: 64px; height: 64px; border-radius: 8px; border: 1px solid var(--border-color); background: rgba(255,255,255,0.05); display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; box-shadow: 0 2px 6px rgba(0,0,0,0.2);"></div>
+          <div id="meta-track-art-box" style="width: 64px; height: 64px; border-radius: 8px; border: 1px solid var(--border); background: rgba(255,255,255,0.05); display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; box-shadow: 0 2px 6px rgba(0,0,0,0.2);"></div>
           <div style="display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0;">
             <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
               <label for="meta-track-file-input" class="btn" style="padding: 4px 10px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; margin: 0;">
@@ -117,7 +117,7 @@ export function editTrackMetadata(track, onUpdated) {
           <input type="text" id="meta-genre" value="${escapeAttr(track.genre || "")}" placeholder="ジャンル" />
         </div>
       </div>
-      <div class="modal-row" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 10px; margin-top: 6px;">
+      <div class="modal-row" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 6px;">
         <label for="meta-memo" style="font-weight: 600; color: var(--accent); display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
           <span>📝 メモ / バージョン情報 (Scrobble非対象)</span>
           <span style="font-size: 10px; font-weight: normal; color: var(--fg-muted);">曲名の横にバッジ表示</span>
@@ -180,7 +180,7 @@ export function editTrackMetadata(track, onUpdated) {
           const sizeKb = Math.round(pendingArtworkBlob.size / 1024);
           status.innerHTML = `<span style="color: var(--success); font-weight: 600;">✓ 新しい画像を設定中 (${sizeKb} KB)</span>`;
         } else if (pendingArtworkBlob === null) {
-          status.innerHTML = `<span style="color: var(--err); font-weight: 600;">✕ 画像を削除（未設定になります）</span>`;
+          status.innerHTML = `<span style="color: var(--danger); font-weight: 600;">✕ 画像を削除（未設定になります）</span>`;
         } else {
           status.textContent = initialArtUrl ? "現在の画像" : "画像なし";
         }
@@ -279,11 +279,11 @@ export function editTrackMetadata(track, onUpdated) {
             return `<div style="padding: 10px; text-align: center; color: var(--fg-muted); font-size: 11px;">候補がありません</div>`;
           }
           return list.map((res, i) => `
-            <div class="meta-search-item" data-source="${escapeAttr(prefix)}" data-idx="${i}" style="display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border-bottom: 1px solid var(--border-color); font-size: 11px; cursor: pointer; border-radius: 4px;">
+            <div class="meta-search-item" data-source="${escapeAttr(prefix)}" data-idx="${i}" style="display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border-bottom: 1px solid var(--border); font-size: 11px; cursor: pointer; border-radius: 4px;">
               <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;">
                 <div style="width: 34px; height: 34px; border-radius: 4px; overflow: hidden; background: rgba(255,255,255,0.06); display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 14px; position: relative;">
                   ${res.artworkUrl
-                    ? `<img src="${escapeAttr(res.artworkUrl)}" style="width: 100%; height: 100%; object-fit: cover; display: block;" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" /><div style="display: none; width: 100%; height: 100%; align-items: center; justify-content: center;">🎵</div>`
+                    ? `<img src="${escapeAttr(res.artworkUrl)}" style="width: 100%; height: 100%; object-fit: cover; display: block;" data-img-fallback="next" /><div style="display: none; width: 100%; height: 100%; align-items: center; justify-content: center;">🎵</div>`
                     : `🎵`}
                 </div>
                 <div style="flex: 1; min-width: 0;">
@@ -299,7 +299,7 @@ export function editTrackMetadata(track, onUpdated) {
         };
 
         resultsContainer.innerHTML = `
-          <div class="meta-source-tabs" style="display: flex; gap: 4px; border-bottom: 1px solid var(--border-color); margin-bottom: 6px; padding-bottom: 6px;">
+          <div class="meta-source-tabs" style="display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 6px; padding-bottom: 6px;">
             <button type="button" class="btn btn-source-tab ${defaultTab === "itunes" ? "primary" : ""}" data-tab="itunes" style="padding: 3px 8px; font-size: 11px; flex: 1;">
               🍎 iTunes (${itunesResults.length})
             </button>
@@ -361,7 +361,7 @@ export function editTrackMetadata(track, onUpdated) {
           });
         });
       } catch (err) {
-        resultsContainer.innerHTML = `<div style="padding: 8px; color: var(--err); font-size: 11px;">検索エラー: ${escapeHtml(err.message)}</div>`;
+        resultsContainer.innerHTML = `<div style="padding: 8px; color: var(--danger); font-size: 11px;">検索エラー: ${escapeHtml(err.message)}</div>`;
       } finally {
         searchBtn.disabled = false;
         searchBtn.textContent = "検索";
@@ -571,24 +571,24 @@ export function editAlbumMetadata(album, onUpdated) {
       </p>
 
       <!-- MusicBrainz / iTunes アルバム自動検索ボックス -->
-      <div style="background: var(--bg-surface); padding: 10px; border-radius: 8px; border: 1px solid var(--border-color); margin-bottom: 12px;">
+      <div style="background: var(--bg-elev); padding: 10px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 12px;">
         <div style="font-size: 11px; font-weight: 600; color: var(--accent); margin-bottom: 6px;">
           🌐 アルバム＆曲目を自動検索 (MusicBrainz / iTunes 日本ストア優先)
         </div>
         <div style="display: flex; gap: 6px;">
-          <input type="text" id="meta-alb-search-input" value="${escapeAttr(initialQuery)}" placeholder="アルバム名やアーティスト名を入力…" style="flex: 1; font-size: 12px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--fg);" />
+          <input type="text" id="meta-alb-search-input" value="${escapeAttr(initialQuery)}" placeholder="アルバム名やアーティスト名を入力…" style="flex: 1; font-size: 12px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg);" />
           <button type="button" class="btn primary" id="btn-meta-alb-search" style="padding: 4px 10px; font-size: 12px; white-space: nowrap;">検索</button>
         </div>
         <div id="meta-alb-search-results" style="max-height: 180px; overflow-y: auto; margin-top: 8px; display: none;"></div>
       </div>
 
       <!-- アルバムジャケット画像プレビュー & 変更 -->
-      <div class="modal-row" style="margin-bottom: 12px; background: var(--bg-surface); padding: 10px; border-radius: 8px; border: 1px solid var(--border-color);">
+      <div class="modal-row" style="margin-bottom: 12px; background: var(--bg-elev); padding: 10px; border-radius: 8px; border: 1px solid var(--border);">
         <label style="font-size: 11px; font-weight: 600; color: var(--accent); margin-bottom: 8px; display: block;">
           🖼 アルバムジャケット画像（全曲に一括適用）
         </label>
         <div style="display: flex; align-items: center; gap: 12px;">
-          <div id="meta-alb-art-box" style="width: 72px; height: 72px; border-radius: 8px; border: 1px solid var(--border-color); background: rgba(255,255,255,0.05); display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; box-shadow: 0 2px 6px rgba(0,0,0,0.2);"></div>
+          <div id="meta-alb-art-box" style="width: 72px; height: 72px; border-radius: 8px; border: 1px solid var(--border); background: rgba(255,255,255,0.05); display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; box-shadow: 0 2px 6px rgba(0,0,0,0.2);"></div>
           <div style="display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0;">
             <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
               <label for="meta-alb-file-input" class="btn" style="padding: 4px 10px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; margin: 0;">
@@ -630,7 +630,7 @@ export function editAlbumMetadata(album, onUpdated) {
       </div>
 
       <!-- 収録曲の個別タイトル・トラック番号一括編集リスト -->
-      <div class="modal-row" style="margin-top: 14px; border-top: 1px solid var(--border-color); padding-top: 12px;">
+      <div class="modal-row" style="margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
           <label style="font-size: 12px; font-weight: 600; color: var(--accent); margin: 0;">
             🎵 収録曲の個別タイトル・番号 (${album.tracks.length}曲)
@@ -639,11 +639,11 @@ export function editAlbumMetadata(album, onUpdated) {
         </div>
         <div class="meta-album-tracklist" id="meta-alb-tracklist" style="display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; padding-right: 4px;">
           ${album.tracks.map((t, i) => `
-            <div class="meta-album-track-row" data-track-id="${escapeAttr(t.id)}" style="display: flex; gap: 6px; align-items: center; background: var(--bg-surface); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color);">
-              <input type="text" class="meta-track-no-input" value="${escapeAttr(t.trackNo || String(i + 1))}" placeholder="番号" style="width: 38px; text-align: center; font-size: 11px; padding: 4px; border-radius: 4px; border: 1px solid var(--border-color); background: var(--bg); color: var(--fg);" title="トラック番号" />
-              <input type="text" class="meta-track-title-input" value="${escapeAttr(t.title || "")}" placeholder="曲名" style="flex: 1; min-width: 0; font-size: 11px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border-color); background: var(--bg); color: var(--fg);" title="曲名" />
-              <input type="text" class="meta-track-artist-input" value="${escapeAttr(t.artist || "")}" placeholder="アーティスト" style="width: 85px; font-size: 11px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border-color); background: var(--bg); color: var(--fg);" title="アーティスト（空欄ならアルバムアーティスト）" />
-              <input type="text" class="meta-track-memo-input" value="${escapeAttr(t.memo || "")}" placeholder="メモ" style="width: 85px; font-size: 11px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border-color); background: var(--bg); color: var(--fg);" title="メモ (例: Live, Acoustic ※Scrobble非対象)" />
+            <div class="meta-album-track-row" data-track-id="${escapeAttr(t.id)}" style="display: flex; gap: 6px; align-items: center; background: var(--bg-elev); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);">
+              <input type="text" class="meta-track-no-input" value="${escapeAttr(t.trackNo || String(i + 1))}" placeholder="番号" style="width: 38px; text-align: center; font-size: 11px; padding: 4px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--fg);" title="トラック番号" />
+              <input type="text" class="meta-track-title-input" value="${escapeAttr(t.title || "")}" placeholder="曲名" style="flex: 1; min-width: 0; font-size: 11px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--fg);" title="曲名" />
+              <input type="text" class="meta-track-artist-input" value="${escapeAttr(t.artist || "")}" placeholder="アーティスト" style="width: 85px; font-size: 11px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--fg);" title="アーティスト（空欄ならアルバムアーティスト）" />
+              <input type="text" class="meta-track-memo-input" value="${escapeAttr(t.memo || "")}" placeholder="メモ" style="width: 85px; font-size: 11px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--fg);" title="メモ (例: Live, Acoustic ※Scrobble非対象)" />
             </div>
           `).join("")}
         </div>
@@ -687,7 +687,7 @@ export function editAlbumMetadata(album, onUpdated) {
           const sizeKb = Math.round(pendingArtworkBlob.size / 1024);
           status.innerHTML = `<span style="color: var(--success); font-weight: 600;">✓ 新しい画像を設定中 (${sizeKb} KB、全曲に反映)</span>`;
         } else if (pendingArtworkBlob === null) {
-          status.innerHTML = `<span style="color: var(--err); font-weight: 600;">✕ 画像を削除（全曲から未設定になります）</span>`;
+          status.innerHTML = `<span style="color: var(--danger); font-weight: 600;">✕ 画像を削除（全曲から未設定になります）</span>`;
         } else {
           status.textContent = initialArtUrl ? "現在のアルバム画像" : "画像なし";
         }
@@ -774,11 +774,11 @@ export function editAlbumMetadata(album, onUpdated) {
             return `<div style="padding: 10px; text-align: center; color: var(--fg-muted); font-size: 11px;">候補がありません</div>`;
           }
           return list.map((res, i) => `
-            <div class="meta-search-item" data-source="${escapeAttr(prefix)}" data-idx="${i}" style="display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border-bottom: 1px solid var(--border-color); font-size: 11px; cursor: pointer; border-radius: 4px;">
+            <div class="meta-search-item" data-source="${escapeAttr(prefix)}" data-idx="${i}" style="display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border-bottom: 1px solid var(--border); font-size: 11px; cursor: pointer; border-radius: 4px;">
               <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;">
                 <div style="width: 34px; height: 34px; border-radius: 4px; overflow: hidden; background: rgba(255,255,255,0.06); display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 14px; position: relative;">
                   ${res.artworkUrl
-                    ? `<img src="${escapeAttr(res.artworkUrl)}" style="width: 100%; height: 100%; object-fit: cover; display: block;" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" /><div style="display: none; width: 100%; height: 100%; align-items: center; justify-content: center;">💿</div>`
+                    ? `<img src="${escapeAttr(res.artworkUrl)}" style="width: 100%; height: 100%; object-fit: cover; display: block;" data-img-fallback="next" /><div style="display: none; width: 100%; height: 100%; align-items: center; justify-content: center;">💿</div>`
                     : `💿`}
                 </div>
                 <div style="flex: 1; min-width: 0;">
@@ -794,7 +794,7 @@ export function editAlbumMetadata(album, onUpdated) {
         };
 
         resultsContainer.innerHTML = `
-          <div class="meta-source-tabs" style="display: flex; gap: 4px; border-bottom: 1px solid var(--border-color); margin-bottom: 6px; padding-bottom: 6px;">
+          <div class="meta-source-tabs" style="display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 6px; padding-bottom: 6px;">
             <button type="button" class="btn btn-alb-source-tab ${defaultTab === "itunes" ? "primary" : ""}" data-tab="itunes" style="padding: 3px 8px; font-size: 11px; flex: 1;">
               🍎 iTunes (${itunesResults.length})
             </button>
@@ -876,7 +876,7 @@ export function editAlbumMetadata(album, onUpdated) {
           });
         });
       } catch (err) {
-        resultsContainer.innerHTML = `<div style="padding: 8px; color: var(--err); font-size: 11px;">検索エラー: ${escapeHtml(err.message)}</div>`;
+        resultsContainer.innerHTML = `<div style="padding: 8px; color: var(--danger); font-size: 11px;">検索エラー: ${escapeHtml(err.message)}</div>`;
       } finally {
         searchBtn.disabled = false;
         searchBtn.textContent = "検索";
@@ -1106,24 +1106,24 @@ export function editSelectedTracksMetadata(tracks, onUpdated) {
       </p>
 
       <!-- MusicBrainz / iTunes アルバム自動検索ボックス -->
-      <div style="background: var(--bg-surface); padding: 10px; border-radius: 8px; border: 1px solid var(--border-color); margin-bottom: 12px;">
+      <div style="background: var(--bg-elev); padding: 10px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 12px;">
         <div style="font-size: 11px; font-weight: 600; color: var(--accent); margin-bottom: 6px;">
           🌐 アルバム＆曲目を自動検索 (MusicBrainz / iTunes 日本ストア優先)
         </div>
         <div style="display: flex; gap: 6px;">
-          <input type="text" id="meta-sel-search-input" value="${escapeAttr(initialQuery)}" placeholder="アルバム名やアーティスト名を入力…" style="flex: 1; font-size: 12px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--fg);" />
+          <input type="text" id="meta-sel-search-input" value="${escapeAttr(initialQuery)}" placeholder="アルバム名やアーティスト名を入力…" style="flex: 1; font-size: 12px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg);" />
           <button type="button" class="btn primary" id="btn-meta-sel-search" style="padding: 4px 10px; font-size: 12px; white-space: nowrap;">検索</button>
         </div>
         <div id="meta-sel-search-results" style="max-height: 180px; overflow-y: auto; margin-top: 8px; display: none;"></div>
       </div>
 
       <!-- ジャケット画像プレビュー & 変更 -->
-      <div class="modal-row" style="margin-bottom: 12px; background: var(--bg-surface); padding: 10px; border-radius: 8px; border: 1px solid var(--border-color);">
+      <div class="modal-row" style="margin-bottom: 12px; background: var(--bg-elev); padding: 10px; border-radius: 8px; border: 1px solid var(--border);">
         <label style="font-size: 11px; font-weight: 600; color: var(--accent); margin-bottom: 8px; display: block;">
           🖼 ジャケット画像（選択した全曲に一括適用）
         </label>
         <div style="display: flex; align-items: center; gap: 12px;">
-          <div id="meta-sel-art-box" style="width: 68px; height: 68px; border-radius: 8px; border: 1px solid var(--border-color); background: rgba(255,255,255,0.05); display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; box-shadow: 0 2px 6px rgba(0,0,0,0.2);"></div>
+          <div id="meta-sel-art-box" style="width: 68px; height: 68px; border-radius: 8px; border: 1px solid var(--border); background: rgba(255,255,255,0.05); display: flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; box-shadow: 0 2px 6px rgba(0,0,0,0.2);"></div>
           <div style="display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0;">
             <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
               <label for="meta-sel-file-input" class="btn" style="padding: 4px 10px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; margin: 0;">
@@ -1165,7 +1165,7 @@ export function editSelectedTracksMetadata(tracks, onUpdated) {
       </div>
 
       <!-- 選択曲の個別タイトル・トラック番号一括編集リスト -->
-      <div class="modal-row" style="margin-top: 14px; border-top: 1px solid var(--border-color); padding-top: 12px;">
+      <div class="modal-row" style="margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; flex-wrap: wrap;">
           <label style="font-size: 12px; font-weight: 600; color: var(--accent); margin: 0;">
             🎵 各曲の個別タイトル・トラック番号・メモ (${tracks.length}曲)
@@ -1176,11 +1176,11 @@ export function editSelectedTracksMetadata(tracks, onUpdated) {
         </div>
         <div class="meta-album-tracklist" id="meta-sel-tracklist" style="display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; padding-right: 4px;">
           ${tracks.map((t, i) => `
-            <div class="meta-album-track-row" data-track-id="${escapeAttr(t.id)}" style="display: flex; gap: 6px; align-items: center; background: var(--bg-surface); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border-color);">
-              <input type="text" class="meta-track-no-input" value="${escapeAttr(t.trackNo || String(i + 1))}" placeholder="番号" style="width: 38px; text-align: center; font-size: 11px; padding: 4px; border-radius: 4px; border: 1px solid var(--border-color); background: var(--bg); color: var(--fg);" title="トラック番号" />
-              <input type="text" class="meta-track-title-input" value="${escapeAttr(t.title || "")}" placeholder="曲名" style="flex: 1; min-width: 0; font-size: 11px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border-color); background: var(--bg); color: var(--fg);" title="曲名" />
-              <input type="text" class="meta-track-artist-input" value="${escapeAttr(t.artist || "")}" placeholder="アーティスト" style="width: 85px; font-size: 11px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border-color); background: var(--bg); color: var(--fg);" title="アーティスト" />
-              <input type="text" class="meta-track-memo-input" value="${escapeAttr(t.memo || "")}" placeholder="メモ" style="width: 85px; font-size: 11px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border-color); background: var(--bg); color: var(--fg);" title="メモ" />
+            <div class="meta-album-track-row" data-track-id="${escapeAttr(t.id)}" style="display: flex; gap: 6px; align-items: center; background: var(--bg-elev); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);">
+              <input type="text" class="meta-track-no-input" value="${escapeAttr(t.trackNo || String(i + 1))}" placeholder="番号" style="width: 38px; text-align: center; font-size: 11px; padding: 4px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--fg);" title="トラック番号" />
+              <input type="text" class="meta-track-title-input" value="${escapeAttr(t.title || "")}" placeholder="曲名" style="flex: 1; min-width: 0; font-size: 11px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--fg);" title="曲名" />
+              <input type="text" class="meta-track-artist-input" value="${escapeAttr(t.artist || "")}" placeholder="アーティスト" style="width: 85px; font-size: 11px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--fg);" title="アーティスト" />
+              <input type="text" class="meta-track-memo-input" value="${escapeAttr(t.memo || "")}" placeholder="メモ" style="width: 85px; font-size: 11px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--fg);" title="メモ" />
             </div>
           `).join("")}
         </div>
@@ -1231,7 +1231,7 @@ export function editSelectedTracksMetadata(tracks, onUpdated) {
           const sizeKb = Math.round(pendingArtworkBlob.size / 1024);
           status.innerHTML = `<span style="color: var(--success); font-weight: 600;">✓ 新しい画像を設定中 (${sizeKb} KB、選択曲すべてに反映)</span>`;
         } else if (pendingArtworkBlob === null) {
-          status.innerHTML = `<span style="color: var(--err); font-weight: 600;">✕ 画像を削除（選択曲から未設定になります）</span>`;
+          status.innerHTML = `<span style="color: var(--danger); font-weight: 600;">✕ 画像を削除（選択曲から未設定になります）</span>`;
         } else {
           status.textContent = "変更しない場合は各曲の現在の画像を維持します";
         }
@@ -1319,11 +1319,11 @@ export function editSelectedTracksMetadata(tracks, onUpdated) {
             return `<div style="padding: 10px; text-align: center; color: var(--fg-muted); font-size: 11px;">候補がありません</div>`;
           }
           return list.map((res, i) => `
-            <div class="meta-search-item" data-source="${escapeAttr(prefix)}" data-idx="${i}" style="display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border-bottom: 1px solid var(--border-color); font-size: 11px; cursor: pointer; border-radius: 4px;">
+            <div class="meta-search-item" data-source="${escapeAttr(prefix)}" data-idx="${i}" style="display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border-bottom: 1px solid var(--border); font-size: 11px; cursor: pointer; border-radius: 4px;">
               <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;">
                 <div style="width: 34px; height: 34px; border-radius: 4px; overflow: hidden; background: rgba(255,255,255,0.06); display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 14px; position: relative;">
                   ${res.artworkUrl
-                    ? `<img src="${escapeAttr(res.artworkUrl)}" style="width: 100%; height: 100%; object-fit: cover; display: block;" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" /><div style="display: none; width: 100%; height: 100%; align-items: center; justify-content: center;">💿</div>`
+                    ? `<img src="${escapeAttr(res.artworkUrl)}" style="width: 100%; height: 100%; object-fit: cover; display: block;" data-img-fallback="next" /><div style="display: none; width: 100%; height: 100%; align-items: center; justify-content: center;">💿</div>`
                     : `💿`}
                 </div>
                 <div style="flex: 1; min-width: 0;">
@@ -1339,7 +1339,7 @@ export function editSelectedTracksMetadata(tracks, onUpdated) {
         };
 
         resultsContainer.innerHTML = `
-          <div class="meta-source-tabs" style="display: flex; gap: 4px; border-bottom: 1px solid var(--border-color); margin-bottom: 6px; padding-bottom: 6px;">
+          <div class="meta-source-tabs" style="display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 6px; padding-bottom: 6px;">
             <button type="button" class="btn btn-sel-source-tab ${defaultTab === "itunes" ? "primary" : ""}" data-tab="itunes" style="padding: 3px 8px; font-size: 11px; flex: 1;">
               🍎 iTunes (${itunesResults.length})
             </button>
@@ -1419,7 +1419,7 @@ export function editSelectedTracksMetadata(tracks, onUpdated) {
           });
         });
       } catch (err) {
-        resultsContainer.innerHTML = `<div style="padding: 8px; color: var(--err); font-size: 11px;">検索エラー: ${escapeHtml(err.message)}</div>`;
+        resultsContainer.innerHTML = `<div style="padding: 8px; color: var(--danger); font-size: 11px;">検索エラー: ${escapeHtml(err.message)}</div>`;
       } finally {
         searchBtn.disabled = false;
         searchBtn.textContent = "検索";

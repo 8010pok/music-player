@@ -59,6 +59,7 @@ import {
   isDriveTrack,
   getDriveFileId,
   resolveDriveFileId,
+  driveFileIdFromTrackId,
   isFlacMagic,
   checkBlobFlac,
   getDriveStreamSessionStatus,
@@ -69,6 +70,26 @@ import {
   getDriveTokenDiagnostics,
   getLastDriveSessionDiagnostic,
 } from "../gdrive/drive-service.js";
+
+export function isDirectStreamingActive() {
+  const st = activePlaybackSession?.sourceType;
+  return st === "drive_stream" || st === "drive_proxy_stream";
+}
+
+export function replaceTrackInQueue(oldId, newTrack) {
+  if (!oldId || !newTrack || !Array.isArray(state.queue)) return false;
+  let replaced = false;
+  for (let i = 0; i < state.queue.length; i++) {
+    if (state.queue[i] && state.queue[i].id === oldId) {
+      state.queue[i] = newTrack;
+      replaced = true;
+    }
+  }
+  if (replaced) {
+    appState.set({ queue: [...state.queue] });
+  }
+  return replaced;
+}
 
 /**
  * PWA standalone モード（ホーム画面追加アイコンからの起動）判定
@@ -1690,9 +1711,10 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
                 if (!b) return null;
                 const isFlac = await checkBlobFlac(b);
                 const corrected = (isFlac || isFlacTrack(trackObj)) ? new Blob([b], { type: "audio/flac" }) : b;
+                saveBlob(trackId, corrected).catch(() => {});
+                if (prewarmCache.get(trackId) !== entry) return null;
                 const url = URL.createObjectURL(corrected);
                 entry.objectUrl = url;
-                saveBlob(trackId, corrected).catch(() => {});
                 return url;
               });
               return entry.promise;
@@ -1723,8 +1745,8 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
       }
 
       const blob = await getBlob(trackId);
-      if (!blob) {
-        prewarmCache.delete(trackId);
+      if (!blob || prewarmCache.get(trackId) !== entry) {
+        if (prewarmCache.get(trackId) === entry) prewarmCache.delete(trackId);
         return null;
       }
       const url = URL.createObjectURL(blob);
@@ -2118,7 +2140,11 @@ function startPlayingWatchdog(attemptId, track, startTime, isDirectStream) {
       }
 
       if (retryUrl && newAttemptId === state.currentPlayAttemptId && !state.userPausedExplicitly) {
+        const prevUrl = state.currentObjectUrl;
         state.currentObjectUrl = retryUrl;
+        if (prevUrl && prevUrl !== retryUrl && prevUrl.startsWith("blob:")) {
+          setTimeout(() => { try { URL.revokeObjectURL(prevUrl); } catch {} }, 1500);
+        }
         curEl.src = retryUrl;
         try { curEl.load(); } catch {}
         if (startTime > 0) {
@@ -2212,7 +2238,7 @@ export function attachElementListeners(el) {
       clearTimeout(stallRecoveryTimer);
       stallRecoveryTimer = null;
     }
-    onPlaying();
+    onPlaying(e);
   });
 
   el.addEventListener("pause", (e) => {
@@ -2282,6 +2308,7 @@ export function attachElementListeners(el) {
 
   el.addEventListener("volumechange", (e) => {
     if (!isFromActive(e)) return;
+    if (applyingInternalVolume) return;
     const curAudio = getAudioElement();
     if (curAudio && isFinite(curAudio.volume)) {
       state.userVolume = clampVolume(curAudio.volume);
@@ -2634,13 +2661,36 @@ export function setPlaybackRate(rate, preservePitch = true) {
  */
 export function setKeyShift(semitones) {
   const shift = Math.max(-12, Math.min(12, Math.round(Number(semitones) || 0)));
-  applyKeyShift(shift, audioEl);
-  appState.set({ currentKeyShift: shift });
   const cur = appState.get().currentTrack;
   if (cur && cur.id) {
     cur.keyShift = shift;
     updateTrack(cur.id, { keyShift: shift }).catch(() => {});
   }
+  // ギャップレス待機要素 (streamAudioEl) でローカル／キャッシュ曲を再生中の場合、
+  // streamAudioEl は Web Audio 非接続のため、キーシフト有効化時に mainAudioEl へシームレスに引き継ぐ
+  if (
+    shift !== 0 &&
+    audioEl &&
+    streamAudioEl &&
+    audioEl === streamAudioEl &&
+    mainAudioEl &&
+    activePlaybackSession?.sourceType === "cached_blob" &&
+    cur
+  ) {
+    const resumeTime = audioEl.currentTime || 0;
+    const wasPlaying = !audioEl.paused;
+    appState.set({ currentKeyShift: shift });
+    teardownStandby();
+    if (wasPlaying) {
+      loadAndPlay(cur, { startTime: resumeTime }).catch(() => {});
+    } else {
+      setActiveAudioElement(mainAudioEl);
+      applyKeyShift(shift, mainAudioEl);
+    }
+    return shift;
+  }
+  applyKeyShift(shift, audioEl);
+  appState.set({ currentKeyShift: shift });
   return shift;
 }
 
@@ -2679,9 +2729,18 @@ export function computeTrackVolume(userVol, track) {
  * @param {HTMLAudioElement} [targetEl]
  * @param {object} [targetTrack]
  */
+let applyingInternalVolume = false;
+
 export function applyTrackVolume(targetEl = audioEl, targetTrack = appState.get().currentTrack) {
   if (!targetEl) return;
-  targetEl.volume = computeTrackVolume(state.userVolume, targetTrack);
+  const nextVol = computeTrackVolume(state.userVolume, targetTrack);
+  applyingInternalVolume = true;
+  try {
+    targetEl.volume = nextVol;
+  } finally {
+    // volumechange はブラウザによって非同期配送されるため microtask 完了後に解除
+    Promise.resolve().then(() => { applyingInternalVolume = false; });
+  }
 }
 
 /**
@@ -3079,8 +3138,10 @@ function consumeStandby(track) {
     !isEqWired() &&
     shift === 0;
   if (!usable) {
-    // 要素の src が差し替わっている等、記録が実態とずれた場合は掃除する
-    if (rec.el && rec.el.src !== rec.url) teardownStandby();
+    // 要素の src 不一致、または設定・EQ・キーシフト等でスタンバイ利用不可になった場合は確実に解放する
+    if ((rec.el && rec.el.src !== rec.url) || pub.enableGaplessStandby === false || pub.enableAudioEffects || isEqWired() || shift !== 0) {
+      teardownStandby();
+    }
     return null;
   }
   standbyState = null;
@@ -3285,6 +3346,7 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
     applyKeyShift(0, standbyEl);
     appState.set({ currentKeyShift: 0 });
   } else if (isDirectStream) {
+    teardownStandby();
     setActiveAudioElement(streamAudioEl);
     session.activeElement = streamAudioEl;
     session.sourceType = "drive_stream";
@@ -3296,6 +3358,7 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
     }
     // 未キャッシュダイレクトストリーム時は Web Audio をバイパス（CORS無音化防止）
   } else {
+    teardownStandby();
     setActiveAudioElement(mainAudioEl);
     session.activeElement = mainAudioEl;
     session.sourceType = "cached_blob";
@@ -3337,9 +3400,10 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
   if (isDirectStream && track?.id) {
     const onPlayingOnce = () => {
       audioEl.removeEventListener("playing", onPlayingOnce);
+      if (myToken !== state.transitionToken) return;
       startBackgroundDriveCache(track.id, Date.now());
     };
-    audioEl.addEventListener("playing", onPlayingOnce);
+    audioEl.addEventListener("playing", onPlayingOnce, { signal: session.abortController?.signal });
   }
 
   // ★ 無音検知と安全な自動復旧（Web Audio 接続時の無音化防止・1セッション最大1回）
@@ -3657,6 +3721,12 @@ export async function executePlay(options = {}) {
     if (pendingDriveResume && pendingDriveResume.trackId === curTrack.id) {
       primeAudioElement();
       const resumeTime = pendingDriveResume.time || appState.get().currentTime || 0;
+      await loadAndPlay(curTrack, { startTime: resumeTime });
+      return true;
+    }
+    if (isCurElErrored && !state.transitioning) {
+      primeAudioElement();
+      const resumeTime = appState.get().currentTime || 0;
       await loadAndPlay(curTrack, { startTime: resumeTime });
       return true;
     }
@@ -4208,6 +4278,7 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
   // 前曲のバックグラウンドキャッシュが進行中の場合、不要な通信を即座に中断
   abortActiveBackgroundCache();
 
+  teardownStandby();
   setupAudioSession();
   resetSession(track?.id);
 
@@ -4481,7 +4552,7 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
     });
     logPerfMark(track.id, "getBlob_done", t0);
     // Drive 曲で 401 / 未接続エラーだった場合は、スキップせずその場で再連携モーダルを出して再試行
-    if (!blob && isDriveTrack && blobErr && /401|接続されていません|期限/.test(blobErr.message || "")) {
+    if (!blob && isDrive && blobErr && /401|接続されていません|期限/.test(blobErr.message || "")) {
       try {
         try { audioEl.pause(); } catch {}
         const newToken = await promptDriveReconnectModal({ track, reason: blobErr.message });
@@ -4580,8 +4651,16 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
     audioEl.src = targetUrl;
     logPerfMark(track.id, "audio_src_set", t0);
 
-    const onMeta = () => { logPerfMark(track.id, "loadedmetadata", t0); audioEl.removeEventListener("loadedmetadata", onMeta); };
-    const onCanPlay = () => { logPerfMark(track.id, "canplay", t0); audioEl.removeEventListener("canplay", onCanPlay); };
+    const onMeta = () => {
+      audioEl.removeEventListener("loadedmetadata", onMeta);
+      if (myToken !== state.transitionToken) return;
+      logPerfMark(track.id, "loadedmetadata", t0);
+    };
+    const onCanPlay = () => {
+      audioEl.removeEventListener("canplay", onCanPlay);
+      if (myToken !== state.transitionToken) return;
+      logPerfMark(track.id, "canplay", t0);
+    };
     let bgCacheTriggered = false;
     const triggerBgCache = () => {
       if (bgCacheTriggered) return;
@@ -4591,11 +4670,13 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
       if (pub.driveProxyStreamEnabled) {
         return;
       }
-      if (isUncachedDirectStream && isDriveTrack && myToken === state.transitionToken) {
+      if (isUncachedDirectStream && isDrive && myToken === state.transitionToken) {
         startBackgroundDriveCache(track.id, t0);
       }
     };
     const onPlaying = () => {
+      audioEl.removeEventListener("playing", onPlaying);
+      if (myToken !== state.transitionToken) return;
       logPerfMark(track.id, "playing", t0);
       clearPlayingWatchdog();
       if (session) {
@@ -4605,12 +4686,9 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
       if (isPerfDebugEnabled()) {
         console.log(`[AudioPerf] [${track.id}] tap → playing: +${(performance.now() - t0).toFixed(1)}ms`);
       }
-      audioEl.removeEventListener("playing", onPlaying);
-      if (myToken === state.transitionToken) {
-        appState.set({ isPlaying: true, loadingTrackId: null, playbackStatus: "playing" });
-        if (navigator.mediaSession) {
-          navigator.mediaSession.playbackState = "playing";
-        }
+      appState.set({ isPlaying: true, loadingTrackId: null, playbackStatus: "playing" });
+      if (navigator.mediaSession) {
+        navigator.mediaSession.playbackState = "playing";
       }
       triggerBgCache();
       hydrateTrackMetadata(track.id);
@@ -4623,9 +4701,10 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
       // ★ 無音検知と安全な自動復旧（Web Audio 接続時の無音化防止・1セッション最大1回）
       scheduleSilenceCheck(session);
     };
-    audioEl.addEventListener("loadedmetadata", onMeta);
-    audioEl.addEventListener("canplay", onCanPlay);
-    audioEl.addEventListener("playing", onPlaying);
+    const listenerOpts = session?.abortController?.signal ? { signal: session.abortController.signal } : undefined;
+    audioEl.addEventListener("loadedmetadata", onMeta, listenerOpts);
+    audioEl.addEventListener("canplay", onCanPlay, listenerOpts);
+    audioEl.addEventListener("playing", onPlaying, listenerOpts);
 
     audioEl.loop = false;
     audioEl.playbackRate = getEffectivePlaybackRate();
@@ -4709,7 +4788,7 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
               try { navigator.mediaSession.playbackState = "paused"; } catch {}
             }
             updateMediaPositionState({ position: startTime || 0, duration: track.duration });
-            toast("Driveへ接続しました。再生ボタンを押すと続きから再開します", "ok", 4000);
+            toast(isDrive ? "Driveへ接続しました。再生ボタンを押すと続きから再開します" : "ブラウザの自動再生制限により一時停止しました。再生ボタンを押してください", "ok", 4000);
             return;
           }
 
@@ -4740,7 +4819,7 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
                     try { navigator.mediaSession.playbackState = "paused"; } catch {}
                   }
                   updateMediaPositionState({ position: startTime || 0, duration: track.duration });
-                  toast("Driveへ接続しました。再生ボタンを押すと続きから再開します", "ok", 4000);
+                  toast(isDrive ? "Driveへ接続しました。再生ボタンを押すと続きから再開します" : "ブラウザの自動再生制限により一時停止しました。再生ボタンを押してください", "ok", 4000);
                   return;
                 }
                 if (shouldAttemptBlobFallback(session, track, retryErr)) {
@@ -4777,7 +4856,7 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
           try { navigator.mediaSession.playbackState = "paused"; } catch {}
         }
         updateMediaPositionState({ position: startTime || 0, duration: track.duration });
-        toast("Driveへ接続しました。再生ボタンを押すと続きから再開します", "ok", 4000);
+        toast(isDrive ? "Driveへ接続しました。再生ボタンを押すと続きから再開します" : "ブラウザの自動再生制限により一時停止しました。再生ボタンを押してください", "ok", 4000);
         return;
       }
       if (shouldAttemptBlobFallback(session, track, err)) {
@@ -4925,9 +5004,9 @@ function onPlaying(e) {
     return;
   }
 
-  // ★ Drive音源の場合は、中継ストリーム実音源 (/api/drive-stream) が正しく playing へ到達した場合のみ成功判定
-  const isDrive = activePlaybackSession ? isDriveTrack(activePlaybackSession.track) : false;
-  if (isDrive && !isDriveStreamPlaybackSuccess(activePlaybackSession, targetEl)) {
+  // ★ Drive 中継ストリーム (drive_proxy_stream) の場合のみ、実音源 (/api/drive-stream) への到達を厳格検証
+  //    キャッシュ済み Blob (cached_blob) / 直接ストリーム / FLAC フォールバックはそのまま再生成功扱いとする
+  if (activePlaybackSession?.sourceType === "drive_proxy_stream" && !isDriveStreamPlaybackSuccess(activePlaybackSession, targetEl)) {
     return;
   }
 
@@ -5039,8 +5118,7 @@ function onTimeUpdate() {
         session.nearEndCheckAt = nowMs;
       } else if (nowMs - session.nearEndCheckAt >= 400) {
         // 終端付近で 400ms 以上 currentTime が進まなくなった（ended ドロップ停滞）
-        session.endedHandled = true;
-        session.nextTransitionStarted = true;
+        // ※ endedHandled / nextTransitionStarted は onEnded() 側で冪等セットする
         onEnded();
         return;
       }
@@ -5759,10 +5837,16 @@ function updateMediaSessionMetadata(track) {
     console.warn("MediaMetadata 失敗", e);
   }
 
-  // ★ position state を「新トラックの duration、position=0」で確定。
-  //   audio.duration ではなく track.duration を渡すことで、
-  //   iOS Safari の loadedmetadata 直後の audio.duration 微小遅延を回避する。
-  updateMediaPositionState({ position: 0, duration: track.duration });
+  // ★ 同一トラックを既に再生中のメタデータ更新では現在位置を保持し、新曲切替時のみ 0 とする
+  const curAudio = getAudioElement();
+  const isSamePlaying = Boolean(
+    activePlaybackSession &&
+    activePlaybackSession.track?.id === track.id &&
+    curAudio &&
+    curAudio.currentTime > 0 &&
+    !state.transitioning
+  );
+  updateMediaPositionState({ position: isSamePlaying ? curAudio.currentTime : 0, duration: track.duration });
 
   // 曲メタデータ更新時にも確実にスキップボタンを維持
   ensureMediaSessionActions();

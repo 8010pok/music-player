@@ -25,7 +25,7 @@ import * as statsService from "../lastfm/stats-service.js";
 import { getSimilarArtists, getArtistInfo, getAlbumInfo, getTopTracks } from "../lastfm/stats.js";
 import { cached, ckey } from "../lastfm/stats-cache.js";
 import { getPublic } from "../store/settings.js";
-import { toast, escapeHtml, escapeAttr } from "./components.js";
+import { toast, escapeHtml, escapeAttr, openModal } from "./components.js";
 import { getCurrentState, updateCurrentState } from "../router.js";
 
 // escapeHtml=テキストノード用、escapeAttr=属性値用（どちらも components.js で null-safe）
@@ -538,7 +538,7 @@ function renderFriendsCard(friends) {
             ? `${escapeHtml(f.track.name)} <small style="color:var(--fg-muted);">— ${escapeHtml(f.track.artist)}</small>`
             : `<small style="color:var(--fg-dim);">最近の再生情報なし</small>`;
           return `
-            <li class="stats-item">
+            <li class="stats-item no-rank">
               ${art}
               <div class="name">
                 <div>${escapeHtml(f.realname || f.name)}</div>
@@ -842,35 +842,19 @@ function renderTopRow(t, rank, kind, badges) {
  *   - 曲名は括弧書き(Remaster 等)を除去した小文字で比較し表記ゆれを軽減
  */
 async function showAlbumDetail(artistName, albumName) {
-  const root = document.getElementById("modal-root");
-  if (!root || !artistName || !albumName) return;
+  if (!artistName || !albumName) return;
   const user = getPublic().username || "";
-  root.hidden = false;
-  root.innerHTML = `
-    <div class="modal">
-      <h2>💿 ${escapeHtml(albumName)}</h2>
-      <div style="font-size:12px;color:var(--fg-muted);margin-bottom:8px;">${escapeHtml(artistName)}</div>
-      <div id="album-detail-body"><ul class="stats-list">${skeletonRows(6)}</ul></div>
-      <div class="modal-actions">
-        <button class="btn" id="album-close">閉じる</button>
-      </div>
-    </div>
+  const container = document.createElement("div");
+  container.innerHTML = `
+    <div style="font-size:12px;color:var(--fg-muted);margin-bottom:8px;">${escapeHtml(artistName)}</div>
+    <div id="album-detail-body"><ul class="stats-list">${skeletonRows(6)}</ul></div>
   `;
-  // backdrop 閉鎖は named handler + close() での解除 (once:true は内部クリックで
-  // 誤消費されるため使わない)。書き込み先ノードは同期捕捉し isConnected で検査する。
-  const onBackdrop = (e) => { if (e.target === root) close(); };
-  const close = () => {
-    root.hidden = true;
-    root.innerHTML = "";
-    root.removeEventListener("click", onBackdrop);
-    if (_statsModalBackdrop === onBackdrop) _statsModalBackdrop = null;
-  };
-  root.querySelector("#album-close").addEventListener("click", close);
-  // close を経ずに別モーダルへ上書きされた場合に備え、前回の backdrop ハンドラを解除(UI-4)
-  if (_statsModalBackdrop) { try { root.removeEventListener("click", _statsModalBackdrop); } catch {} }
-  _statsModalBackdrop = onBackdrop;
-  root.addEventListener("click", onBackdrop);
-  const bodyEl = root.querySelector("#album-detail-body");
+  openModal({
+    title: `💿 ${albumName}`,
+    body: container,
+    actions: [{ label: "閉じる", onClick: () => true }],
+  });
+  const bodyEl = container.querySelector("#album-detail-body");
 
   try {
     const [info, myTracks] = await Promise.all([
@@ -930,7 +914,7 @@ async function showAlbumDetail(artistName, albumName) {
       </div>
       <ul class="stats-list">
         ${rows.map((r) => `
-          <li class="stats-item">
+          <li class="stats-item no-art">
             <div class="rank">${r.i}</div>
             <div class="name"><div class="${r.heard ? "" : "album-track-unheard"}">${escapeHtml(r.name)}</div></div>
             <div class="count">${r.heard ? `<span style="color:var(--success);">✓</span>` : "—"} <small style="color:var(--fg-dim);">${r.durStr}</small></div>
@@ -971,44 +955,20 @@ function safeUrl(u) {
 }
 
 async function showSimilarArtists(artistName) {
-  const root = document.getElementById("modal-root");
-  if (!root) return;
   const user = getPublic().username || "";
-  root.hidden = false;
-  root.innerHTML = `
-    <div class="modal">
-      <h2>🎵 ${escapeHtml(artistName)}</h2>
-      <div id="artist-bio-body"><div class="skeleton skeleton-line" style="width:90%;height:12px;margin:6px 0;"></div></div>
-      <h3 style="font-size:13px;margin:12px 0 6px;color:var(--accent);">似たアーティスト</h3>
-      <ul class="stats-list" id="similar-list">${skeletonRows(8)}</ul>
-      <div class="modal-actions">
-        <button class="btn" id="similar-close">閉じる</button>
-      </div>
-    </div>
+  const container = document.createElement("div");
+  container.innerHTML = `
+    <div id="artist-bio-body"><div class="skeleton skeleton-line" style="width:90%;height:12px;margin:6px 0;"></div></div>
+    <h3 style="font-size:13px;margin:12px 0 6px;color:var(--accent);">似たアーティスト</h3>
+    <ul class="stats-list" id="similar-list">${skeletonRows(8)}</ul>
   `;
-  // バックドロップクリックで閉じる。
-  // ★ { once: true } は「最初のクリックがモーダル内部でも」リスナーを消費して
-  //   しまい、以降 backdrop で閉じられなくなる。named handler を登録し、
-  //   close() で明示的に解除する (リスナー蓄積も防げる)。
-  const onBackdrop = (e) => { if (e.target === root) close(); };
-  const close = () => {
-    root.hidden = true;
-    root.innerHTML = "";
-    root.removeEventListener("click", onBackdrop);
-    if (_statsModalBackdrop === onBackdrop) _statsModalBackdrop = null;
-  };
-  root.querySelector("#similar-close").addEventListener("click", close);
-  // close を経ずに別モーダルへ上書きされた場合に備え、前回の backdrop ハンドラを解除(UI-4)
-  if (_statsModalBackdrop) { try { root.removeEventListener("click", _statsModalBackdrop); } catch {} }
-  _statsModalBackdrop = onBackdrop;
-  root.addEventListener("click", onBackdrop);
-
-  // ★ 非同期描画の書き込み先は「いま開いたモーダルの要素ノード」を同期的に捕捉する。
-  //   await 後に id で再取得すると、閉じた後に別のモーダルが開かれた場合に
-  //   「同じ id の新モーダルの要素」へ旧データを書き込んでしまう。
-  //   ノード参照 + isConnected 判定なら closed/replaced の両方を検知できる。
-  const bioEl = root.querySelector("#artist-bio-body");
-  const listEl = root.querySelector("#similar-list");
+  openModal({
+    title: `🎵 ${artistName}`,
+    body: container,
+    actions: [{ label: "閉じる", onClick: () => true }],
+  });
+  const bioEl = container.querySelector("#artist-bio-body");
+  const listEl = container.querySelector("#similar-list");
 
   // 豆知識 (artist.getInfo): bio(lang=ja)・世界リスナー数・自分の再生数・ツアー中
   cached(ckey("artistinfo", artistName, user), () => getArtistInfo(artistName, user))
@@ -1662,7 +1622,7 @@ function renderMilestones(stones, loading) {
   if (!stones) return loading ? skeletonRows(3) : `<li class="empty-state">データがありません</li>`;
   if (stones.length === 0) return `<li class="empty-state">マイルストン到達なし</li>`;
   return stones.map((s) => `
-    <li class="stats-item">
+    <li class="stats-item is-milestone">
       <div class="rank">🏆</div>
       <div class="name">
         <div>${s.target.toLocaleString()} scrobbles 達成</div>
@@ -2081,7 +2041,7 @@ function destroyAllCharts() {
 function skeletonRows(n) {
   let out = "";
   for (let i = 0; i < n; i++) {
-    out += `<li class="stats-item"><div class="skeleton skeleton-line" style="width:100%;"></div></li>`;
+    out += `<li class="stats-item is-skeleton"><div class="skeleton skeleton-line" style="width:100%;"></div></li>`;
   }
   return out;
 }
@@ -2133,7 +2093,7 @@ function renderArt(image, name) {
     // 画像URLが失効(404等)していても壊れた画像アイコンを出さない。読み込み失敗時は枠だけ残して隠す。
     //   (no-image 経路のイニシャル表示まで再現するには全タブ共通の本関数のマークアップ変更が要るため、
     //    ここでは成功時の挙動を変えない最小・無リスクの onerror 非表示に留める。静的文字列でエスケープ不要)
-    return `<img src="${escapeAttr(image)}" alt="" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'" />`;
+    return `<img src="${escapeAttr(image)}" alt="" referrerpolicy="no-referrer" data-img-fallback="hide" />`;
   }
   const letter = (name || "?").trim().charAt(0).toUpperCase() || "?";
   // hash → 色相 で安定した色を付与（同じ名前 = 同じ色）

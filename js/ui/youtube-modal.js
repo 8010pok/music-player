@@ -40,7 +40,7 @@ export function openYouTubeDownloadModal({ onSaved = null } = {}) {
   container.innerHTML = `
     <style>
       .yt-modal-container { font-size: 13px; color: var(--fg); }
-      .yt-card { background: var(--bg-elev-1); border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid var(--border); }
+      .yt-card { background: var(--bg-elev); border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid var(--border); }
       .yt-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
       .yt-input { flex: 1; height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--fg); font-size: 13px; }
       .yt-input:focus { outline: none; border-color: var(--accent); }
@@ -213,7 +213,7 @@ export function openYouTubeDownloadModal({ onSaved = null } = {}) {
     </div>
 
     <!-- 基準曲選択オーバーレイパネル -->
-    <div id="yt-ref-picker-overlay" style="display: none; position: absolute; inset: 0; background: var(--bg-elev-1); z-index: 100; border-radius: 12px; padding: 16px; flex-direction: column; box-shadow: 0 4px 24px rgba(0,0,0,0.3);">
+    <div id="yt-ref-picker-overlay" style="display: none; position: absolute; inset: 0; background: var(--bg-elev); z-index: 100; border-radius: 12px; padding: 16px; flex-direction: column; box-shadow: 0 4px 24px rgba(0,0,0,0.3);">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
         <h3 style="margin: 0; font-size: 14px; font-weight: 700;">🎯 音量の基準にする曲を選択</h3>
         <button type="button" class="btn" id="btn-yt-close-ref-picker" style="font-size: 11px; padding: 3px 8px;">✕ 閉じる</button>
@@ -246,6 +246,7 @@ export function openYouTubeDownloadModal({ onSaved = null } = {}) {
   openModal({
     title: "YouTube 音源保存 & カット編集",
     body: container,
+    onClose: () => cleanupPreview(),
     actions: [
       {
         label: "閉じる",

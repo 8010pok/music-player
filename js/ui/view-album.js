@@ -24,6 +24,10 @@ let isSelectMode = false;
 let selectedTrackIds = new Set();
 
 export async function mount(root, options = {}) {
+  if (unsubState) {
+    unsubState();
+    unsubState = null;
+  }
   const params = parseQuery();
   const key = params.key;
 
@@ -670,7 +674,7 @@ function openTrackActionsModal(track, root) {
   wrap.className = "track-menu-sheet";
   wrap.innerHTML = `
     <div class="track-menu-header">
-      <img class="track-menu-header-art" src="${escapeAttr(artUrl)}" alt="" onerror="this.src='./icons/icon-192.png'" />
+      <img class="track-menu-header-art" src="${escapeAttr(artUrl)}" alt="" data-img-fallback="icon" />
       <div class="track-menu-header-info">
         <div class="track-menu-header-title">${escapeHtml(track.title || "(無題)")}</div>
         <div class="track-menu-header-sub">${escapeHtml(artistText)}</div>

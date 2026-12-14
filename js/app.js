@@ -10,15 +10,14 @@
  * - ヘッダーステータス更新
  */
 
-import { getPublic } from "./store/settings.js";
+import { getPublic, setPublic } from "./store/settings.js";
 import { appState } from "./state.js";
 import { register, start, go } from "./router.js";
 import { initAudioEngine, restoreSessionState } from "./player/audio-engine.js";
 import { initMiniPlayer } from "./ui/mini-player.js";
 import { sendNowPlaying, sendScrobble, refreshBadge, installOnlineListener, flushQueue } from "./lastfm/scrobble.js";
-import { sendLbNowPlaying, sendLbScrobble } from "./listenbrainz/listenbrainz.js";
+import { sendLbNowPlaying, sendLbScrobble, flushLbQueue } from "./listenbrainz/listenbrainz.js";
 import { bootstrapAuth, getAuth } from "./lastfm/auth.js";
-import { countTracks } from "./store/library-db.js";
 // 統計サブシステム(stats-service.js とその依存ツリー)は初回描画に不要なので静的 import せず、
 //   起動後に動的 import する(起動時の JS パースを初回描画後へ回し、黒画面の時間を短縮する)。
 
@@ -72,44 +71,50 @@ async function chooseInitialRoute() {
 }
 
 async function main() {
-  // ★ Google OAuth リダイレクト (access_token) の自動回収
+  // ★ Google OAuth リダイレクト (access_token) の自動回収（CSRF 対策: state ナンス必須検証）
   if (typeof window !== "undefined" && window.location.hash && window.location.hash.includes("access_token=")) {
     try {
       const hashClean = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : window.location.hash;
       const params = new URLSearchParams(hashClean);
       const token = params.get("access_token");
+      const returnedState = params.get("state");
       const expiresIn = parseInt(params.get("expires_in") || "3600", 10);
+      // まず URL ハッシュからトークンを確実に消去する
+      window.history.replaceState(null, "", window.location.pathname);
       if (token) {
-        const { setDriveToken, testConnection } = await import("./gdrive/drive-service.js");
-        const test = await testConnection(token);
-        const actualEmail = (test.ok && test.user && test.user.emailAddress) ? test.user.emailAddress.trim() : "";
-        const actualName = (test.ok && test.user && test.user.displayName) ? test.user.displayName.trim() : "";
-        const email = actualEmail || actualName || "";
-        setPublic({ gdriveUserEmail: email, gdriveUserDisplayName: actualName });
-        await setDriveToken(token, { expiresIn, email, displayName: actualName });
-        window.history.replaceState(null, "", window.location.pathname);
-        const { toast } = await import("./ui/components.js");
-        toast("☁ Google Drive に再連携しました！", "ok");
+        const { setDriveToken, testConnection, verifyAndConsumeDriveOAuthState } = await import("./gdrive/drive-service.js");
+        if (!verifyAndConsumeDriveOAuthState(returnedState)) {
+          console.warn("[app] OAuth state 検証失敗: リダイレクトトークンを拒否しました");
+        } else {
+          const test = await testConnection(token);
+          const actualEmail = (test.ok && test.user && test.user.emailAddress) ? test.user.emailAddress.trim() : "";
+          const actualName = (test.ok && test.user && test.user.displayName) ? test.user.displayName.trim() : "";
+          const email = actualEmail || actualName || "";
+          setPublic({ gdriveUserEmail: email, gdriveUserDisplayName: actualName });
+          await setDriveToken(token, { expiresIn, email, displayName: actualName });
+          const { toast } = await import("./ui/components.js");
+          toast("☁ Google Drive に再連携しました！", "ok");
 
-        // ★ 保留中トラックの自動再開
-        try {
-          const rawPending = typeof sessionStorage !== "undefined" ? sessionStorage.getItem("music-player:pending-track") : null;
-          if (rawPending) {
-            sessionStorage.removeItem("music-player:pending-track");
-            const pending = JSON.parse(rawPending);
-            if (pending && pending.trackId) {
-              const { getTrack } = await import("./store/library-db.js");
-              const targetTrack = await getTrack(pending.trackId);
-              if (targetTrack) {
-                const { setQueueAndPlay } = await import("./player/audio-engine.js");
-                setTimeout(() => {
-                  setQueueAndPlay([targetTrack], 0).catch(() => {});
-                }, 350);
+          // ★ 保留中トラックの自動再開
+          try {
+            const rawPending = typeof sessionStorage !== "undefined" ? sessionStorage.getItem("music-player:pending-track") : null;
+            if (rawPending) {
+              sessionStorage.removeItem("music-player:pending-track");
+              const pending = JSON.parse(rawPending);
+              if (pending && pending.trackId) {
+                const { getTrack } = await import("./store/library-db.js");
+                const targetTrack = await getTrack(pending.trackId);
+                if (targetTrack) {
+                  const { setQueueAndPlay } = await import("./player/audio-engine.js");
+                  setTimeout(() => {
+                    setQueueAndPlay([targetTrack], 0).catch(() => {});
+                  }, 350);
+                }
               }
             }
+          } catch (pendingErr) {
+            console.warn("[app] 保留中トラック復帰失敗:", pendingErr);
           }
-        } catch (pendingErr) {
-          console.warn("[app] 保留中トラック復帰失敗:", pendingErr);
         }
       }
     } catch (e) {
@@ -117,9 +122,56 @@ async function main() {
     }
   }
 
-  // 1. テーマ適用
+  // 1. テーマ適用（system 選択時も実効テーマ data-resolved-theme と meta theme-color を同期）
   const pub = getPublic();
-  document.documentElement.dataset.theme = pub.theme || "system";
+  // CSP 準拠: インライン onerror 属性を使わず、画像ロード失敗をグローバル capture リスナで一元処理
+  if (typeof document !== "undefined" && !window.__imgFallbackInstalled) {
+    window.__imgFallbackInstalled = true;
+    document.addEventListener("error", (e) => {
+      const img = e.target;
+      if (!img || img.tagName !== "IMG") return;
+      const mode = img.dataset?.imgFallback;
+      if (!mode) return;
+      if (mode === "icon") {
+        if (img.dataset.fallbackApplied) return;
+        img.dataset.fallbackApplied = "1";
+        img.src = "./icons/icon-192.png";
+      } else if (mode === "next") {
+        img.style.display = "none";
+        if (img.nextElementSibling) img.nextElementSibling.style.display = "flex";
+      } else if (mode === "hide") {
+        img.style.visibility = "hidden";
+      } else if (mode === "placeholder") {
+        const div = document.createElement("div");
+        div.className = img.dataset.fallbackClass || "track-art";
+        div.textContent = img.dataset.fallbackText || "";
+        img.replaceWith(div);
+      }
+    }, true);
+  }
+  const colorSchemeMq = typeof window !== "undefined" && window.matchMedia
+    ? window.matchMedia("(prefers-color-scheme: light)")
+    : null;
+  const syncResolvedTheme = (themePref) => {
+    const pref = themePref || getPublic().theme || "system";
+    const resolved = pref === "system" ? (colorSchemeMq?.matches ? "light" : "dark") : pref;
+    document.documentElement.dataset.theme = pref;
+    document.documentElement.dataset.resolvedTheme = resolved;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute("content", resolved === "light" ? "#f5f5f7" : "#0a0b10");
+    }
+  };
+  syncResolvedTheme(pub.theme || "system");
+  if (colorSchemeMq) {
+    const onSchemeChange = () => syncResolvedTheme(appState.get().theme || getPublic().theme || "system");
+    if (typeof colorSchemeMq.addEventListener === "function") {
+      colorSchemeMq.addEventListener("change", onSchemeChange);
+    } else if (typeof colorSchemeMq.addListener === "function") {
+      colorSchemeMq.addListener(onSchemeChange);
+    }
+  }
+  appState.subscribe(["theme"], (s) => syncResolvedTheme(s.theme));
 
   // 2. appState の初期同期
   appState.set({
@@ -171,9 +223,9 @@ async function main() {
       });
     },
     onScrobble: (track, dur, startedAtMs, sessionId) => {
-      // ListenBrainz へも並行送信（listened_at は Last.fm と同じ再生開始時刻。
+      // ListenBrainz へも並行送信（listened_at は Last.fm と同じ再生開始時刻、実測再生時間 dur も渡す。
       // トークン未設定時は内部でスキップし、Last.fm 側のトグルとは独立）
-      sendLbScrobble(track, startedAtMs).catch((e) => {
+      sendLbScrobble(track, startedAtMs, dur).catch((e) => {
         console.warn("[app] sendLbScrobble 失敗", e);
       });
       const p = getPublic();
@@ -264,6 +316,11 @@ async function main() {
 
   // 7. オンライン復帰イベントでキューを流す
   installOnlineListener();
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", () => {
+      flushLbQueue().catch(() => {});
+    });
+  }
   await refreshBadge();
   // 起動時にもキュー試行 (1.5 秒遅延でネットワーク確定を待つ)
   if (navigator.onLine) {
@@ -273,13 +330,14 @@ async function main() {
         // が、原因把握のため警告ログとして残す
         console.warn("[app] 起動時 flushQueue 失敗", e);
       });
+      flushLbQueue().catch(() => {});
     }, STARTUP_FLUSH_DELAY_MS);
 
     // 起動時の Google Drive 自動同期 (端末間差分をバックグラウンド反映)
     setTimeout(async () => {
       try {
         const { isDriveConnected } = await import("./gdrive/drive-service.js");
-        if (isDriveConnected()) {
+        if (await isDriveConnected()) {
           const { syncLibraryWithDrive } = await import("./store/sync-service.js");
           const syncRes = await syncLibraryWithDrive({ silent: true });
           if (syncRes && (syncRes.action === "downloaded" || syncRes.action === "full-sync")) {
@@ -410,5 +468,11 @@ async function main() {
 main().catch((e) => {
   console.error("起動失敗", e);
   const root = document.getElementById("view-root");
-  if (root) root.innerHTML = `<div class="empty-state">起動失敗: ${e.message || e}</div>`;
+  if (root) {
+    root.textContent = "";
+    const box = document.createElement("div");
+    box.className = "empty-state";
+    box.textContent = `起動失敗: ${e?.message || e}`;
+    root.appendChild(box);
+  }
 });

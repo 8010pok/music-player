@@ -17,8 +17,40 @@
  */
 
 import { getSecret, setSecret, setPublic } from "../store/settings.js";
+import { resolveScrobbleTrack } from "../lastfm/scrobble-cleaner.js";
 
 const LB_API_BASE = "https://api.listenbrainz.org/1";
+const LB_QUEUE_KEY = "music-player.lb-queue";
+const LB_QUEUE_MAX = 200;
+
+function loadLbQueue() {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(LB_QUEUE_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLbQueue(items) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const trimmed = items.slice(-LB_QUEUE_MAX);
+    if (trimmed.length === 0) {
+      localStorage.removeItem(LB_QUEUE_KEY);
+    } else {
+      localStorage.setItem(LB_QUEUE_KEY, JSON.stringify(trimmed));
+    }
+  } catch {}
+}
+
+function enqueueLbListen(trackMetadata, listenedAtSec) {
+  const q = loadLbQueue();
+  q.push({ track_metadata: trackMetadata, listened_at: listenedAtSec });
+  saveLbQueue(q);
+}
 
 /**
  * 最終送信の診断記録 (専用 localStorage キー、同期対象外)
@@ -75,6 +107,9 @@ export async function validateLbToken(token) {
 export async function connectListenBrainz(token) {
   const trimmed = String(token || "").trim();
   if (!trimmed) throw new Error("トークンが入力されていません");
+  if (!/^[\x21-\x7E]{8,128}$/.test(trimmed)) {
+    throw new Error("トークンの形式が不正です（半角英数字・記号のみ）");
+  }
   const userName = await validateLbToken(trimmed);
   await setSecret({ listenbrainzToken: trimmed });
   setPublic({ listenbrainzUser: userName });
@@ -102,28 +137,35 @@ function normalizeTrackNumber(raw) {
  * トラックから ListenBrainz の track_metadata を組み立てる
  * アーティスト名か曲名が無い場合は null（送信しない）
  */
-function buildTrackMetadata(track) {
+function buildTrackMetadata(track, measuredDurSec) {
   if (!track) return null;
-  const artist = cleanStr(track.artist);
-  const title = cleanStr(track.title);
+  let cleaned = track;
+  try {
+    const res = resolveScrobbleTrack(track);
+    if (res && res.ok && res.artist && res.title) {
+      cleaned = { ...track, artist: res.artist, title: res.title, album: res.album ?? track.album };
+    }
+  } catch {}
+  const artist = cleanStr(cleaned.artist);
+  const title = cleanStr(cleaned.title);
   if (!artist || !title) return null;
   const meta = { artist_name: artist, track_name: title };
-  const album = cleanStr(track.album);
+  const album = cleanStr(cleaned.album);
   if (album) meta.release_name = album;
   const additional = {};
   const trackNo = normalizeTrackNumber(track.trackNo);
   if (trackNo) additional.track_number = trackNo;
-  const durSec = Number(track.duration) || 0;
+  const durSec = Number(measuredDurSec) > 0 ? Number(measuredDurSec) : (Number(track.duration) || 0);
   if (durSec > 0) additional.duration_ms = Math.round(durSec * 1000);
   if (Object.keys(additional).length > 0) meta.additional_info = additional;
   return meta;
 }
 
-async function submitListen(listenType, track, listenedAtSec) {
+async function submitListen(listenType, track, listenedAtSec, measuredDurSec) {
   const kind = listenType;
-  const hasArtist = !!(track && cleanStr(track.artist));
-  const hasTitle = !!(track && cleanStr(track.title));
-  const trackMetadata = buildTrackMetadata(track);
+  const trackMetadata = buildTrackMetadata(track, measuredDurSec);
+  const hasArtist = !!(trackMetadata?.artist_name || (track && cleanStr(track.artist)));
+  const hasTitle = !!(trackMetadata?.track_name || (track && cleanStr(track.title)));
   if (!trackMetadata) {
     recordLbDiag({ kind, result: "no_metadata", hasArtist, hasTitle });
     return;
@@ -134,8 +176,11 @@ async function submitListen(listenType, track, listenedAtSec) {
     return; // 未接続は黙ってスキップ
   }
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    if (listenType === "single" && listenedAtSec) {
+      enqueueLbListen(trackMetadata, listenedAtSec);
+    }
     recordLbDiag({ kind, result: "offline", hasArtist, hasTitle });
-    return; // オフラインはスキップ
+    return; // オフラインはスキップ（スクロブルは再送キューへ退避）
   }
   const listen = { track_metadata: trackMetadata };
   if (listenType !== "playing_now" && listenedAtSec) listen.listened_at = listenedAtSec;
@@ -151,10 +196,16 @@ async function submitListen(listenType, track, listenedAtSec) {
       signal: AbortSignal.timeout(10000),
     });
   } catch (e) {
+    if (listenType === "single" && listenedAtSec) {
+      enqueueLbListen(trackMetadata, listenedAtSec);
+    }
     recordLbDiag({ kind, result: "network_error", hasArtist, hasTitle, error: String(e?.message || e).slice(0, 120) });
     throw e;
   }
   if (!res.ok) {
+    if (listenType === "single" && listenedAtSec && (res.status === 429 || res.status >= 500)) {
+      enqueueLbListen(trackMetadata, listenedAtSec);
+    }
     recordLbDiag({ kind, result: `http_${res.status}`, hasArtist, hasTitle });
     throw new Error(`ListenBrainz submit-listens: HTTP ${res.status}`);
   }
@@ -176,16 +227,45 @@ export async function sendLbNowPlaying(track) {
 
 /**
  * スクロブルを送信（listened_at は再生開始時刻）
- * v1 では失敗時にキューへ積まない（警告ログのみ）
+ * オフライン・ネットワーク障害・429/5xx 時はローカルキューへ退避しオンライン復帰時に再送する。
  * @param {object} track
  * @param {number} [startedAtMs] 再生開始時刻 (ms)。省略時は現在時刻
+ * @param {number} [measuredDurSec] 実測再生時間 (秒)
  */
-export async function sendLbScrobble(track, startedAtMs) {
+export async function sendLbScrobble(track, startedAtMs, measuredDurSec) {
   if (!track) return;
   const listenedAtSec = Math.floor((Number(startedAtMs) || Date.now()) / 1000);
   try {
-    await submitListen("single", track, listenedAtSec);
+    await submitListen("single", track, listenedAtSec, measuredDurSec);
   } catch (e) {
     console.warn("ListenBrainz スクロブル送信失敗", e);
+  }
+}
+
+/**
+ * オフライン退避した ListenBrainz スクロブルキューを送信
+ */
+export async function flushLbQueue() {
+  const queue = loadLbQueue();
+  if (queue.length === 0) return 0;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return 0;
+  const token = await getLbToken();
+  if (!token) return 0;
+  try {
+    const res = await fetch(`${LB_API_BASE}/submit-listens`, {
+      method: "POST",
+      headers: {
+        Authorization: `Token ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ listen_type: "import", payload: queue }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) return 0;
+    saveLbQueue([]);
+    recordLbDiag({ kind: "import", result: "ok", hasArtist: true, hasTitle: true });
+    return queue.length;
+  } catch {
+    return 0;
   }
 }

@@ -1231,8 +1231,8 @@ await asyncTest("stream-audio-el再生中にビジュアライザーがWeb Audio
   strictEqual(/\.createMediaElementSource\(/.test(vizCode), false, "visualizer.js は createMediaElementSource を呼ばない");
   strictEqual(/\.createAnalyser\(/.test(vizCode), false, "visualizer.js は AnalyserNode を作らない");
 
-  // stream-audio-el 判定時に drawStreamingPlaceholder を呼ぶこと
-  strictEqual(/if\s*\(curEl\s*&&\s*curEl\.id\s*===\s*"stream-audio-el"\)/.test(vizCode), true);
+  // ダイレクト／プロキシストリーミング判定時に drawStreamingPlaceholder を呼ぶこと
+  strictEqual(/if\s*\(isDirectStreamingActive\(\)\)/.test(vizCode), true);
   strictEqual(/drawStreamingPlaceholder\(w,\s*h\);/.test(vizCode), true);
   strictEqual(vizCode.includes("⚡ 高速ストリーミング再生中（キャッシュ完了後に実波形表示）"), true);
 
@@ -1472,7 +1472,7 @@ test("hasCachedBlob が gd- 以外の曲でも IndexedDB の実データレコ�
 test("router.js のスクロールイベントでデバウンスが適用され毎フレームの sessionStorage 同期書き込みが排除されていること", () => {
   const routerCode = fs.readFileSync(path.join(__dirname, "../js/router.js"), "utf8");
   strictEqual(routerCode.includes("clearTimeout(scrollSaveTimer);"), true, "スクロール位置保存をデバウンス");
-  strictEqual(routerCode.includes("cur.scrollTop = root.scrollTop"), true, "インメモリには即時反映");
+  strictEqual(routerCode.includes("cur.scrollTop = "), true, "インメモリには即時反映");
 });
 
 test("pitch-shifter-processor.js に reset() メソッドがあり、ディレイバッファと位相がゼロクリアされること", () => {
@@ -1491,7 +1491,7 @@ test("AudioContext グラフ復元: recoverAudioGraph で既存sourceを再利�
   strictEqual(eqCode.includes("source.disconnect()"), true, "既存sourceの接続切断（再利用）");
   strictEqual(eqCode.includes("for (const f of EQ_BANDS)"), true, "10バンドEQノード全切断");
   strictEqual(eqCode.includes("applyEqGains(pub.eqGains"), true, "EQゲイン復元");
-  strictEqual(eqCode.includes("applyPreamp(typeof pub.eqPreamp"), true, "プリアンプ復元");
+  strictEqual(eqCode.includes("applyPreamp(typeof pub.preamp"), true, "プリアンプ復元");
   strictEqual(eqCode.includes("applyBassBoost(typeof pub.bassBoost"), true, "低音ブースト復元");
   strictEqual(eqCode.includes("applyCompressor(pub.compressor"), true, "コンプレッサー復元");
   strictEqual(eqCode.includes("applyPan(typeof pub.pan"), true, "パン復元");
@@ -2133,7 +2133,7 @@ test("実機採取用診断情報 (generatePlaybackDiagnostics) の安全性検�
 
   // 必須キーの存在確認
   strictEqual(typeof diag.appVersion, "string", "appVersion が文字列であること");
-  ok(diag.appVersion.startsWith("1.12."), "appVersion が 1.12.x であること");
+  ok(diag.appVersion.startsWith("1.13."), "appVersion が 1.13.x であること");
   strictEqual(diag.trackExtension, "flac", "拡張子が抽出されていること");
   strictEqual(diag.isDriveTrack, true, "isDriveTrack が true");
   strictEqual(diag.hasDriveFileId, true, "hasDriveFileId が true (存在有無のフラグ)");

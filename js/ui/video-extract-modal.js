@@ -38,7 +38,7 @@ export async function openVideoExtractModal(videoFile, { onSaved = null } = {}) 
   container.innerHTML = `
     <style>
       .ve-modal { font-size: 13px; color: var(--fg); }
-      .ve-card { background: var(--bg-elev-1); border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid var(--border); }
+      .ve-card { background: var(--bg-elev); border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid var(--border); }
       .ve-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
       .ve-input { flex: 1; height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--fg); font-size: 13px; }
       .ve-input:focus { outline: none; border-color: var(--accent); }
@@ -183,7 +183,7 @@ export async function openVideoExtractModal(videoFile, { onSaved = null } = {}) 
         </div>
 
         <!-- 保存進行状況プログレスバー -->
-        <div id="ve-progress-wrap" style="display: none; margin-top: 12px; background: var(--bg-elev-1); border-radius: 12px; padding: 16px; border: 1px solid var(--border); text-align: center;">
+        <div id="ve-progress-wrap" style="display: none; margin-top: 12px; background: var(--bg-elev); border-radius: 12px; padding: 16px; border: 1px solid var(--border); text-align: center;">
           <div style="font-size: 26px; margin-bottom: 6px;">⚙️</div>
           <div id="ve-progress-status" style="font-size: 13px; font-weight: 700; color: var(--accent); margin-bottom: 8px;">
             MP3 に変換中…
@@ -209,11 +209,29 @@ export async function openVideoExtractModal(videoFile, { onSaved = null } = {}) 
   let previewOffset = 0;
   let previewDuration = 0;
   let isSaving = false;
+  let previewArtworkObjectUrl = null;
+  const setPreviewArtworkUrl = (blob) => {
+    if (previewArtworkObjectUrl) {
+      try { URL.revokeObjectURL(previewArtworkObjectUrl); } catch {}
+      previewArtworkObjectUrl = null;
+    }
+    if (blob) {
+      previewArtworkObjectUrl = URL.createObjectURL(blob);
+      artworkImg.src = previewArtworkObjectUrl;
+    }
+  };
 
   // モーダルを表示
   const modalClose = openModal({
     title: "🎥 動画から音声を抽出",
     body: container,
+    onClose: () => {
+      cleanupAudioContext();
+      if (previewArtworkObjectUrl) {
+        try { URL.revokeObjectURL(previewArtworkObjectUrl); } catch {}
+        previewArtworkObjectUrl = null;
+      }
+    },
     actions: [
       {
         label: "キャンセル",
@@ -413,7 +431,7 @@ export async function openVideoExtractModal(videoFile, { onSaved = null } = {}) 
     const file = artFileInput.files?.[0];
     if (file) {
       currentArtworkBlob = file;
-      artworkImg.src = URL.createObjectURL(file);
+      setPreviewArtworkUrl(file);
       artworkImg.style.display = "block";
       artworkPlaceholder.style.display = "none";
     }
@@ -654,7 +672,7 @@ export async function openVideoExtractModal(videoFile, { onSaved = null } = {}) 
       currentArtworkBlob = await captureVideoFrameAsBlob(videoFile, 1.0, 640).catch(() => null);
 
       if (currentArtworkBlob) {
-        artworkImg.src = URL.createObjectURL(currentArtworkBlob);
+        setPreviewArtworkUrl(currentArtworkBlob);
         artworkImg.style.display = "block";
         artworkPlaceholder.style.display = "none";
       } else {
@@ -675,7 +693,7 @@ export async function openVideoExtractModal(videoFile, { onSaved = null } = {}) 
       console.error("[video-extract-modal] 初期化エラー:", err);
       loadingWrap.innerHTML = `
         <div style="font-size: 28px; margin-bottom: 8px;">❌</div>
-        <div style="font-size: 14px; font-weight: 700; color: var(--err); margin-bottom: 6px;">
+        <div style="font-size: 14px; font-weight: 700; color: var(--danger); margin-bottom: 6px;">
           動画の解析に失敗しました
         </div>
         <div style="font-size: 12px; color: var(--fg-muted); line-height: 1.5; padding: 0 10px;">

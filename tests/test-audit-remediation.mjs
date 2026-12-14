@@ -625,16 +625,18 @@ test("キャッシュ済みDrive曲またはローカル曲は通常通りWeb Au
 
 console.log("=== 5. 同期失敗時の dirty 保持 & 世代番号管理 ===");
 
-test("Google Drive 未接続時は dirty フラグが維持されること", () => {
+const dirtySyncRes = await (async () => {
   resetAll();
   recordLibraryModified();
   strictEqual(isLibraryDirty(), true);
-
   // 未接続状態での自動同期呼び出し (silent)
-  syncLibraryWithDrive({ force: false, silent: true }).then((res) => {
-    strictEqual(res.action, "none");
-    strictEqual(isLibraryDirty(), true, "未接続時は dirty が維持されること");
-  });
-});
+  const res = await syncLibraryWithDrive({ force: false, silent: true });
+  strictEqual(res.action, "none");
+  strictEqual(isLibraryDirty(), true, "未接続時は dirty が維持されること");
+  passed++;
+  console.log("  ✓ Google Drive 未接続時は dirty フラグが維持されること");
+  return res;
+})();
+ok(dirtySyncRes);
 
 console.log(`\n是正検証テスト: ${passed} 件 PASSED ✓`);

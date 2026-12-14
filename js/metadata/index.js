@@ -125,18 +125,23 @@ export function readDurationViaAudio(blob) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("audio");
     let done = false;
+    let timer = null;
     const fin = (val) => {
       if (done) return;
       done = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      try { a.removeAttribute("src"); a.load(); } catch {}
       try { URL.revokeObjectURL(url); } catch {}
-      a.remove();
       resolve(val);
     };
     a.preload = "metadata";
     a.src = url;
-    a.addEventListener("loadedmetadata", () => fin(isFinite(a.duration) ? a.duration : 0));
-    a.addEventListener("error", () => fin(0));
+    a.addEventListener("loadedmetadata", () => fin(isFinite(a.duration) ? a.duration : 0), { once: true });
+    a.addEventListener("error", () => fin(0), { once: true });
     // 念のためタイムアウト
-    setTimeout(() => fin(0), 10000);
+    timer = setTimeout(() => fin(0), 10000);
   });
 }
