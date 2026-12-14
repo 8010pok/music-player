@@ -54,6 +54,51 @@ let albumFilterText = "";
 let albumSortKey = "title-asc";
 let artistFilterText = "";
 let artistSortKey = "name-asc";
+// タブごとのスクロール位置を独立記憶
+let tabScrollPositions = { artists: 0, albums: 0, tracks: 0 };
+
+const LIB_ADD_COLLAPSED_KEY = "music_player_lib_add_collapsed";
+const SEARCH_HISTORY_KEY = "music_player_search_history";
+
+function isLibAddCollapsed() {
+  try { return localStorage.getItem(LIB_ADD_COLLAPSED_KEY) === "1"; } catch { return false; }
+}
+function setLibAddCollapsed(val) {
+  try { localStorage.setItem(LIB_ADD_COLLAPSED_KEY, val ? "1" : "0"); } catch {}
+}
+
+function getSearchHistory() {
+  try {
+    const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((s) => typeof s === "string" && s.trim()).slice(0, 5) : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordSearchHistory(term) {
+  const q = String(term || "").trim();
+  if (q.length < 2) return;
+  try {
+    const prev = getSearchHistory().filter((s) => s.toLowerCase() !== q.toLowerCase());
+    const next = [q, ...prev].slice(0, 5);
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
+  } catch {}
+}
+
+function removeSearchHistoryItem(term) {
+  try {
+    const next = getSearchHistory().filter((s) => s !== term);
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next));
+  } catch {}
+}
+
+function readWindowScrollY() {
+  if (typeof window === "undefined") return 0;
+  return window.scrollY || (typeof document !== "undefined" ? (document.documentElement?.scrollTop || 0) : 0);
+}
 
 // ドラッグ並び替え用の一時状態
 let dragState = null;
@@ -72,7 +117,7 @@ let storageInfo = "";
 // rescanProgress 要素で共有し tracksCache を書き換えるため、同時実行を禁止する。
 let bulkBusy = false;
 
-function persistLibraryState() {
+function persistLibraryState(options = {}) {
   updateCurrentState({
     activeTab,
     filterText,
@@ -83,7 +128,8 @@ function persistLibraryState() {
     artistSortKey,
     showDisabled,
     quickFilter,
-  });
+    tabScrollPositions: { ...tabScrollPositions },
+  }, { preserveScroll: !!options.preserveScroll });
 }
 
 export async function mount(root) {
@@ -120,10 +166,18 @@ export async function mount(root) {
   sortKey = typeof savedState?.sortKey === "string" ? savedState.sortKey : "manual-asc";
   showDisabled = typeof savedState?.showDisabled === "boolean" ? savedState.showDisabled : true;
   quickFilter = typeof savedState?.quickFilter === "string" ? savedState.quickFilter : "all";
+  if (savedState?.tabScrollPositions && typeof savedState.tabScrollPositions === "object") {
+    tabScrollPositions = {
+      artists: Number(savedState.tabScrollPositions.artists) || 0,
+      albums: Number(savedState.tabScrollPositions.albums) || 0,
+      tracks: Number(savedState.tabScrollPositions.tracks) || 0,
+    };
+  }
   isSelectMode = false;
   selectedTrackIds = new Set();
   storageInfo = "";
-  persistLibraryState();
+  // ★ mount 時はスクロール位置復元前なので、保存済み scrollTop を上書きしない (preserveScroll: true)
+  persistLibraryState({ preserveScroll: true });
 
   root.innerHTML = render();
   const refs = collectRefs(root);
@@ -166,13 +220,142 @@ export async function mount(root) {
     toast("ライブラリの読込に失敗しました。画面を開き直してください", "err");
   }
 
-  // タブ切替
+  // 「音楽を追加」パネルの折りたたみ切替
+  if (refs.addToggleBtn && refs.addBody) {
+    refs.addToggleBtn.addEventListener("click", () => {
+      const nextCollapsed = !refs.addBody.hidden;
+      refs.addBody.hidden = nextCollapsed;
+      setLibAddCollapsed(nextCollapsed);
+      refs.addToggleBtn.setAttribute("aria-expanded", String(!nextCollapsed));
+      const arrow = refs.addToggleBtn.querySelector(".lib-add-chevron");
+      if (arrow) arrow.textContent = nextCollapsed ? "▾" : "▴";
+    });
+  }
+
+  // 検索欄のクリアボタン & 検索履歴チップ初期化ヘルパー
+  const bindSearchEnhancements = (inputEl, clearBtn, historyBox, onValueChange) => {
+    if (!inputEl) return;
+    const syncClear = () => {
+      if (clearBtn) clearBtn.hidden = !inputEl.value;
+    };
+    const renderHistoryChips = () => {
+      if (!historyBox) return;
+      const items = getSearchHistory();
+      if (!items.length || inputEl.value.trim()) {
+        historyBox.hidden = true;
+        historyBox.innerHTML = "";
+        return;
+      }
+      historyBox.hidden = false;
+      historyBox.innerHTML =
+        `<span class="search-history-label">履歴:</span>` +
+        items.map((q) =>
+          `<span class="search-history-chip" data-q="${escapeAttr(q)}"><button type="button" class="search-history-use">${escapeHtml(q)}</button><button type="button" class="search-history-del" aria-label="履歴を削除" title="削除">✕</button></span>`
+        ).join("");
+    };
+    syncClear();
+    inputEl.addEventListener("input", () => {
+      syncClear();
+      renderHistoryChips();
+    });
+    inputEl.addEventListener("focus", () => renderHistoryChips());
+    inputEl.addEventListener("blur", () => {
+      if (inputEl.value.trim().length >= 2) recordSearchHistory(inputEl.value.trim());
+      setTimeout(() => { if (historyBox) historyBox.hidden = true; }, 180);
+    });
+    inputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        if (inputEl.value.trim().length >= 2) recordSearchHistory(inputEl.value.trim());
+        if (historyBox) historyBox.hidden = true;
+      } else if (e.key === "Escape" && inputEl.value) {
+        inputEl.value = "";
+        syncClear();
+        onValueChange("");
+        renderHistoryChips();
+      }
+    });
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        inputEl.value = "";
+        syncClear();
+        onValueChange("");
+        inputEl.focus();
+        renderHistoryChips();
+      });
+    }
+    if (historyBox) {
+      historyBox.addEventListener("mousedown", (e) => e.preventDefault());
+      historyBox.addEventListener("click", (e) => {
+        const chip = e.target.closest(".search-history-chip");
+        if (!chip) return;
+        const q = chip.dataset.q || "";
+        if (e.target.closest(".search-history-del")) {
+          removeSearchHistoryItem(q);
+          renderHistoryChips();
+          return;
+        }
+        inputEl.value = q;
+        syncClear();
+        onValueChange(q);
+        historyBox.hidden = true;
+      });
+    }
+  };
+
+  bindSearchEnhancements(refs.artistSearch, refs.artistSearchClear, refs.artistSearchHistory, (val) => {
+    artistFilterText = val.trim().toLowerCase();
+    persistLibraryState();
+    renderArtists(refs);
+  });
+  bindSearchEnhancements(refs.albumSearch, refs.albumSearchClear, refs.albumSearchHistory, (val) => {
+    albumFilterText = val.trim().toLowerCase();
+    persistLibraryState();
+    renderAlbums(refs);
+  });
+  bindSearchEnhancements(refs.search, refs.searchClear, refs.trackSearchHistory, (val) => {
+    filterText = val.trim().toLowerCase();
+    persistLibraryState();
+    renderList(refs);
+  });
+
+  // 「再生中の曲へジャンプ」ボタン
+  if (refs.jumpPlayingBtn) {
+    refs.jumpPlayingBtn.addEventListener("click", () => {
+      const cur = appState.get().currentTrack;
+      if (!cur) return;
+      const idx = visibleTracks.findIndex((t) => t.id === cur.id);
+      if (idx < 0) {
+        toast("現在のフィルタ条件に再生中の曲が含まれていません", "info");
+        return;
+      }
+      if (virtualList && virtualList.container === refs.list && !virtualList.isBypassed) {
+        const listTop = refs.list.getBoundingClientRect().top + readWindowScrollY();
+        const targetY = Math.max(0, listTop + idx * 58 - 140);
+        try { window.scrollTo({ top: targetY, behavior: "smooth" }); } catch { window.scrollTo(0, targetY); }
+      } else {
+        const row = refs.list?.querySelector(`.track-row[data-id="${cssEscape(cur.id)}"]`);
+        if (row && typeof row.scrollIntoView === "function") {
+          row.scrollIntoView({ behavior: "smooth", block: "center" });
+          row.classList.add("is-jump-highlight");
+          setTimeout(() => row.classList.remove("is-jump-highlight"), 1400);
+        }
+      }
+    });
+  }
+
+  // タブ切替（タブごとにスクロール位置を独立記憶・復元）
   refs.tabBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
       const tab = btn.dataset.tab;
       if (!tab || tab === activeTab) return;
+      // 離脱元タブのスクロール位置を保存
+      tabScrollPositions[activeTab] = readWindowScrollY();
       activeTab = tab;
-      refs.tabBtns.forEach((b) => b.classList.toggle("is-active", b.dataset.tab === activeTab));
+      refs.tabBtns.forEach((b) => {
+        const isAct = b.dataset.tab === activeTab;
+        b.classList.toggle("is-active", isAct);
+        b.setAttribute("aria-selected", isAct ? "true" : "false");
+      });
       if (refs.panelTracks) refs.panelTracks.hidden = activeTab !== "tracks";
       if (refs.panelAlbums) refs.panelAlbums.hidden = activeTab !== "albums";
       if (refs.panelArtists) refs.panelArtists.hidden = activeTab !== "artists";
@@ -181,14 +364,6 @@ export async function mount(root) {
       if (location.hash !== newHash) {
         history.replaceState(null, "", newHash);
       }
-      persistLibraryState();
-      saveLastView({
-        hash: newHash,
-        name: "library",
-        query: `tab=${activeTab}`,
-        tab: activeTab,
-        scrollTop: 0,
-      });
 
       if (activeTab === "artists" && dirtyTabs.artists) {
         renderArtists(refs);
@@ -200,10 +375,27 @@ export async function mount(root) {
         renderList(refs);
         dirtyTabs.tracks = false;
       }
+
+      const nextY = Math.max(0, Number(tabScrollPositions[activeTab]) || 0);
+      if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => { try { window.scrollTo(0, nextY); } catch {} });
+        } else {
+          try { window.scrollTo(0, nextY); } catch {}
+        }
+      }
+      persistLibraryState({ preserveScroll: true });
+      saveLastView({
+        hash: newHash,
+        name: "library",
+        query: `tab=${activeTab}`,
+        tab: activeTab,
+        scrollTop: nextY,
+      });
     });
   });
 
-  // アルバム検索 & ソート & カードクリック
+  // アルバム検索 & ソート & カードクリック（クイック再生ボタン対応）
   if (refs.albumSearch) {
     refs.albumSearch.addEventListener("input", () => {
       albumFilterText = refs.albumSearch.value.trim().toLowerCase();
@@ -221,11 +413,30 @@ export async function mount(root) {
   if (refs.albumGrid) {
     const openAlbumCard = (card) => {
       if (card && card.dataset.key) {
+        tabScrollPositions.albums = readWindowScrollY();
         persistLibraryState();
         go("album", { key: card.dataset.key });
       }
     };
-    refs.albumGrid.addEventListener("click", (e) => openAlbumCard(e.target.closest(".album-card")));
+    refs.albumGrid.addEventListener("click", (e) => {
+      const quickPlay = e.target.closest(".album-quick-play-btn");
+      if (quickPlay) {
+        e.stopPropagation();
+        const card = quickPlay.closest(".album-card");
+        const key = card?.dataset?.key;
+        if (key && cachedAlbumsGroup) {
+          const alb = cachedAlbumsGroup.find((a) => a.key === key);
+          const playable = (alb?.tracks || []).filter((t) => t.enabled !== false);
+          if (playable.length > 0) {
+            setQueueAndPlay(playable, 0);
+          } else {
+            toast("再生可能な曲がありません", "info");
+          }
+        }
+        return;
+      }
+      openAlbumCard(e.target.closest(".album-card"));
+    });
     refs.albumGrid.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
         const card = e.target.closest(".album-card");
@@ -234,7 +445,7 @@ export async function mount(root) {
     });
   }
 
-  // アーティスト検索 & ソート & 行クリック
+  // アーティスト検索 & ソート & 行クリック（クイック再生ボタン対応）
   if (refs.artistSearch) {
     refs.artistSearch.addEventListener("input", () => {
       artistFilterText = refs.artistSearch.value.trim().toLowerCase();
@@ -252,6 +463,7 @@ export async function mount(root) {
   if (refs.artistList) {
     const openArtistRow = (row) => {
       if (row && (row.dataset.key || row.dataset.name)) {
+        tabScrollPositions.artists = readWindowScrollY();
         persistLibraryState();
         go("artist", {
           key: row.dataset.key || "",
@@ -259,7 +471,25 @@ export async function mount(root) {
         });
       }
     };
-    refs.artistList.addEventListener("click", (e) => openArtistRow(e.target.closest(".artist-row")));
+    refs.artistList.addEventListener("click", (e) => {
+      const quickPlay = e.target.closest(".artist-quick-play-btn");
+      if (quickPlay) {
+        e.stopPropagation();
+        const row = quickPlay.closest(".artist-row");
+        const key = row?.dataset?.key;
+        if (key && cachedArtistsGroup) {
+          const art = cachedArtistsGroup.find((a) => a.key === key);
+          const playable = (art?.tracks || []).filter((t) => t.enabled !== false);
+          if (playable.length > 0) {
+            setQueueAndPlay(playable, 0);
+          } else {
+            toast("再生可能な曲がありません", "info");
+          }
+        }
+        return;
+      }
+      openArtistRow(e.target.closest(".artist-row"));
+    });
     refs.artistList.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
         const row = e.target.closest(".artist-row");
@@ -687,6 +917,7 @@ function updateNowPlayingBanner(refs, s) {
 }
 
 function render() {
+  const addCollapsed = isLibAddCollapsed();
   return `
     <section class="library-view">
       <!-- 「現在再生中のプレイリスト」バナー -->
@@ -701,18 +932,24 @@ function render() {
         </button>
       </div>
 
-      <!-- 音源追加領域（3つの項目にすっきり集約） -->
+      <!-- 音源追加領域（折りたたみ対応・3つの項目にすっきり集約） -->
       <div class="library-add" style="margin-bottom: 12px; padding: 8px 12px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-          <div style="font-size: 12px; font-weight: 600; color: var(--fg-muted);">音楽を追加</div>
+        <div class="library-add-header" style="display: flex; justify-content: space-between; align-items: center;">
+          <button type="button" class="lib-add-toggle-btn" id="btn-lib-add-toggle" aria-expanded="${!addCollapsed}" aria-controls="lib-add-body">
+            <span>＋ 音楽を追加</span>
+            <span class="lib-add-chevron" aria-hidden="true">${addCollapsed ? "▾" : "▴"}</span>
+          </button>
           <button class="btn" id="btn-rescan-meta" style="font-size: 11px; padding: 2px 8px;" title="保存済み全曲のファイルを再パースしてメタデータを更新">
             📋 メタ再スキャン
           </button>
         </div>
-        <div class="library-add-buttons">
-          <button class="btn btn-add-source btn-add-gdrive primary" id="btn-add-gdrive" title="Google Drive から曲やフォルダを一括追加">☁ Google Drive</button>
-          <button class="btn btn-add-source btn-add-youtube" id="btn-add-youtube" title="YouTubeのリンクから音源をダウンロードしてGoogle Drive/端末に保存">▶ YouTubeから保存</button>
-          <button class="btn btn-add-source btn-add-combined" id="btn-add-combined" title="端末内の音源ファイル・フォルダを追加">📁 端末から追加</button>
+        <div id="lib-add-body" class="library-add-body" ${addCollapsed ? "hidden" : ""}>
+          <div class="library-add-buttons" style="margin-top: 8px;">
+            <button class="btn btn-add-source btn-add-gdrive primary" id="btn-add-gdrive" title="Google Drive から曲やフォルダを一括追加">☁ Google Drive</button>
+            <button class="btn btn-add-source btn-add-youtube" id="btn-add-youtube" title="YouTubeのリンクから音源をダウンロードしてGoogle Drive/端末に保存">▶ YouTubeから保存</button>
+            <button class="btn btn-add-source btn-add-combined" id="btn-add-combined" title="端末内の音源ファイル・フォルダを追加">📁 端末から追加</button>
+          </div>
+          <span id="rescan-progress" class="rescan-progress"></span>
         </div>
         <input type="file" id="file-input" multiple
                accept=".mp3,.m4a,.m4b,.aac,.mp4,.flac,.ogg,.oga,.opus,.wav,.webm,audio/*"
@@ -721,11 +958,10 @@ function render() {
                style="display:none" />
         <input type="file" id="video-input" accept="video/*,.mp4,.mov,.webm,.m4v,.avi,.mkv"
                style="display:none" />
-        <span id="rescan-progress" class="rescan-progress"></span>
       </div>
 
-      <!-- Apple Music スタイル ライブラリタブ (アーティスト最前面 / アルバム / 曲) -->
-      <div class="library-tabs-bar" role="tablist" aria-label="ライブラリ表示切替">
+      <!-- Apple Music スタイル ライブラリタブ (スティッキー固定対応) -->
+      <div class="library-tabs-bar is-sticky-tabs" role="tablist" aria-label="ライブラリ表示切替">
         <button class="library-tab-btn ${activeTab === "artists" ? "is-active" : ""}" data-tab="artists" role="tab" aria-selected="${activeTab === "artists" ? "true" : "false"}" aria-controls="panel-artists">アーティスト</button>
         <button class="library-tab-btn ${activeTab === "albums" ? "is-active" : ""}" data-tab="albums" role="tab" aria-selected="${activeTab === "albums" ? "true" : "false"}" aria-controls="panel-albums">アルバム</button>
         <button class="library-tab-btn ${activeTab === "tracks" ? "is-active" : ""}" data-tab="tracks" role="tab" aria-selected="${activeTab === "tracks" ? "true" : "false"}" aria-controls="panel-tracks">曲</button>
@@ -734,7 +970,10 @@ function render() {
       <!-- タブ 1: アーティスト (メイン画面) -->
       <div class="library-tab-panel" id="panel-artists" role="tabpanel" ${activeTab !== "artists" ? "hidden" : ""}>
         <div class="library-toolbar">
-          <input type="search" id="artist-search" aria-label="アーティスト名を検索" placeholder="アーティスト名を検索" autocomplete="off" value="${escapeAttr(artistFilterText)}" />
+          <div class="search-input-wrap">
+            <input type="search" id="artist-search" aria-label="アーティスト名を検索" placeholder="アーティスト名を検索" autocomplete="off" value="${escapeAttr(artistFilterText)}" />
+            <button type="button" class="search-clear-btn" id="artist-search-clear" aria-label="検索をクリア" title="クリア" ${artistFilterText ? "" : "hidden"}>✕</button>
+          </div>
           <select id="artist-sort" aria-label="アーティストの並び順">
             <option value="name-asc">名前 (昇順)</option>
             <option value="name-desc">名前 (降順)</option>
@@ -742,6 +981,7 @@ function render() {
             <option value="albums-desc">アルバム数が多い順</option>
           </select>
         </div>
+        <div class="search-history-bar" id="artist-search-history" hidden></div>
         <div class="library-stats" id="artist-stats"></div>
         <div class="artist-list-container" id="artist-list-container">
           <ul class="artist-list" id="artist-list" role="list"></ul>
@@ -751,7 +991,10 @@ function render() {
       <!-- タブ 2: アルバム -->
       <div class="library-tab-panel" id="panel-albums" role="tabpanel" ${activeTab !== "albums" ? "hidden" : ""}>
         <div class="library-toolbar">
-          <input type="search" id="album-search" aria-label="アルバム・アーティスト・年を検索" placeholder="アルバム・アーティスト・年を検索" autocomplete="off" value="${escapeAttr(albumFilterText)}" />
+          <div class="search-input-wrap">
+            <input type="search" id="album-search" aria-label="アルバム・アーティスト・年を検索" placeholder="アルバム・アーティスト・年を検索" autocomplete="off" value="${escapeAttr(albumFilterText)}" />
+            <button type="button" class="search-clear-btn" id="album-search-clear" aria-label="検索をクリア" title="クリア" ${albumFilterText ? "" : "hidden"}>✕</button>
+          </div>
           <select id="album-sort" aria-label="アルバムの並び順">
             <option value="title-asc">アルバム名 (昇順)</option>
             <option value="title-desc">アルバム名 (降順)</option>
@@ -761,6 +1004,7 @@ function render() {
             <option value="recent">最近追加した順</option>
           </select>
         </div>
+        <div class="search-history-bar" id="album-search-history" hidden></div>
         <div class="library-stats" id="album-stats"></div>
         <div class="album-grid" id="album-grid" role="list"></div>
       </div>
@@ -768,7 +1012,10 @@ function render() {
       <!-- タブ 3: 曲 -->
       <div class="library-tab-panel" id="panel-tracks" role="tabpanel" ${activeTab !== "tracks" ? "hidden" : ""}>
         <div class="library-toolbar">
-          <input type="search" id="lib-search" aria-label="曲を検索" placeholder="検索: 曲タイトルなどを入力" value="${escapeAttr(filterText)}" />
+          <div class="search-input-wrap">
+            <input type="search" id="lib-search" aria-label="曲を検索" placeholder="検索: 曲タイトルなどを入力" value="${escapeAttr(filterText)}" />
+            <button type="button" class="search-clear-btn" id="lib-search-clear" aria-label="検索をクリア" title="クリア" ${filterText ? "" : "hidden"}>✕</button>
+          </div>
           <select id="lib-sort" aria-label="曲の並び順">
             <option value="manual-asc">手動並び替え</option>
             <option value="year-desc">リリース年 (新しい順)</option>
@@ -788,14 +1035,17 @@ function render() {
             ☑️ 曲を選択
           </button>
         </div>
+        <div class="search-history-bar" id="track-search-history" hidden></div>
 
         <!-- Spotify 風 クイックフィルタ・ピル（チップバー） -->
         <div class="quick-filter-bar" id="track-quick-filter-bar" role="toolbar" aria-label="クイックフィルタ">
           <button type="button" class="quick-filter-chip is-active" data-filter="all">すべて</button>
           <button type="button" class="quick-filter-chip" data-filter="loved">♥ お気に入り</button>
           <button type="button" class="quick-filter-chip" data-filter="gdrive">☁ Google Drive</button>
+          <button type="button" class="quick-filter-chip" data-filter="cached">💾 保存済</button>
           <button type="button" class="quick-filter-chip" data-filter="video">🎬 動画抽出</button>
           <button type="button" class="quick-filter-chip" data-filter="unplayed">⚡ 未再生</button>
+          <button type="button" class="quick-filter-chip" data-filter="memo">📝 メモ付</button>
         </div>
 
         <!-- 複数曲選択・一括操作バー -->
@@ -813,7 +1063,10 @@ function render() {
           </div>
         </div>
 
-        <div class="library-stats" id="lib-stats"></div>
+        <div class="library-stats-row">
+          <div class="library-stats" id="lib-stats"></div>
+          <button type="button" class="btn btn-jump-playing" id="btn-lib-jump-playing" hidden title="現在再生中の曲へスクロール">🎵 再生中の曲へ</button>
+        </div>
 
         <ul class="track-list" id="track-list"></ul>
       </div>
@@ -829,6 +1082,8 @@ function collectRefs(root) {
     panelAlbums: root.querySelector("#panel-albums"),
     panelArtists: root.querySelector("#panel-artists"),
     // 音源追加
+    addToggleBtn: root.querySelector("#btn-lib-add-toggle"),
+    addBody: root.querySelector("#lib-add-body"),
     fileInput: root.querySelector("#file-input"),
     folderInput: root.querySelector("#folder-input"),
     videoInput: root.querySelector("#video-input"),
@@ -841,6 +1096,8 @@ function collectRefs(root) {
     rescanBtn: root.querySelector("#btn-rescan-meta"),
     rescanProgress: root.querySelector("#rescan-progress"),
     search: root.querySelector("#lib-search"),
+    searchClear: root.querySelector("#lib-search-clear"),
+    trackSearchHistory: root.querySelector("#track-search-history"),
     sort: root.querySelector("#lib-sort"),
     showDisabledChk: root.querySelector("#show-disabled"),
     selectModeBtn: root.querySelector("#btn-lib-select-mode"),
@@ -854,14 +1111,19 @@ function collectRefs(root) {
     selectDoneBtn: root.querySelector("#btn-lib-select-done"),
     quickFilterBar: root.querySelector("#track-quick-filter-bar"),
     libStats: root.querySelector("#lib-stats"),
+    jumpPlayingBtn: root.querySelector("#btn-lib-jump-playing"),
     list: root.querySelector("#track-list"),
     // アルバムタブ
     albumSearch: root.querySelector("#album-search"),
+    albumSearchClear: root.querySelector("#album-search-clear"),
+    albumSearchHistory: root.querySelector("#album-search-history"),
     albumSort: root.querySelector("#album-sort"),
     albumStats: root.querySelector("#album-stats"),
     albumGrid: root.querySelector("#album-grid"),
     // アーティストタブ
     artistSearch: root.querySelector("#artist-search"),
+    artistSearchClear: root.querySelector("#artist-search-clear"),
+    artistSearchHistory: root.querySelector("#artist-search-history"),
     artistSort: root.querySelector("#artist-sort"),
     artistStats: root.querySelector("#artist-stats"),
     artistListContainer: root.querySelector("#artist-list-container"),
@@ -923,10 +1185,14 @@ function renderList(refs) {
       list = list.filter((t) => !!t.loved);
     } else if (quickFilter === "gdrive") {
       list = list.filter((t) => t.source === "gdrive" || (t.id && t.id.startsWith("gd-")));
+    } else if (quickFilter === "cached") {
+      list = list.filter((t) => !!t.cached || (t.source !== "gdrive" && !(t.id && t.id.startsWith("gd-"))));
     } else if (quickFilter === "video") {
       list = list.filter((t) => t.source === "video" || (t.id && t.id.startsWith("video-")));
     } else if (quickFilter === "unplayed") {
       list = list.filter((t) => !t.playCount || t.playCount === 0);
+    } else if (quickFilter === "memo") {
+      list = list.filter((t) => !!(t.memo && String(t.memo).trim()));
     }
   }
   list.sort(getComparator(sortKey));
@@ -950,6 +1216,10 @@ function renderList(refs) {
   }
 
   refs.libStats.textContent = `${list.length} / ${tracksCache.length} 曲${storageInfo}`;
+  if (refs.jumpPlayingBtn) {
+    const hasPlaying = !!(cur && list.some((t) => t.id === cur.id));
+    refs.jumpPlayingBtn.hidden = !hasPlaying;
+  }
 
   // 先頭数曲を先行プリウォーム（タップ即時再生のため）
   if (Array.isArray(list) && list.length > 0) {
@@ -998,7 +1268,10 @@ function renderAlbums(refs) {
 
     return `
       <div class="album-card" data-key="${escapeAttr(a.key)}" role="button" tabindex="0" aria-label="${escapeAttr(a.title)} - ${escapeAttr(a.albumArtist)}">
-        <div class="album-card-art-wrap">${artImg}</div>
+        <div class="album-card-art-wrap">
+          ${artImg}
+          <button type="button" class="album-quick-play-btn" aria-label="「${escapeAttr(a.title)}」を再生" title="このアルバムを再生">▶</button>
+        </div>
         <div class="album-card-info">
           <div class="album-card-title" title="${escapeAttr(a.title)}">${escapeHtml(a.title)}</div>
           <div class="album-card-artist" title="${escapeAttr(a.albumArtist)}">${escapeHtml(a.albumArtist)}</div>
@@ -1067,6 +1340,7 @@ function renderArtists(refs) {
           <div class="artist-row-name">${escapeHtml(a.name)}</div>
           <div class="artist-row-meta">${a.albumCount}枚のアルバム • ${a.trackCount}曲</div>
         </div>
+        <button type="button" class="artist-quick-play-btn" aria-label="${escapeAttr(a.name)} を再生" title="このアーティストを再生">▶</button>
         <span class="artist-row-arrow" aria-hidden="true">›</span>
       </li>
     `);

@@ -28,6 +28,20 @@ let _pendingNavAction = null;
 let _backInsuranceTimer = null;
 let _activeRoot = null;
 let _fallbackRoute = "player";
+// 遷移〜スクロール復元中に発生する layout collapse (root.innerHTML = "") 由来の
+// scroll=0 イベントや mount() 内の updateCurrentState() が保存済み scrollTop を
+// 0 で上書きするのを防ぐガードフラグ
+let _isNavigating = false;
+
+function readCurrentScrollTop() {
+  if (_activeRoot && typeof _activeRoot.scrollTop === "number" && _activeRoot.scrollTop > 0) {
+    return _activeRoot.scrollTop;
+  }
+  if (typeof window !== "undefined") {
+    return window.scrollY || (typeof document !== "undefined" ? (document.documentElement?.scrollTop || 0) : 0);
+  }
+  return 0;
+}
 
 function loadNavStack() {
   try {
@@ -82,8 +96,9 @@ export function getCurrentState() {
 /**
  * 現在のスタック最上位エントリの状態 (state) を更新（履歴を増やさず上書き）
  * @param {Record<string, any>} stateUpdates
+ * @param {{ preserveScroll?: boolean }} [options]
  */
-export function updateCurrentState(stateUpdates) {
+export function updateCurrentState(stateUpdates, { preserveScroll = false } = {}) {
   if (!stateUpdates || typeof stateUpdates !== "object") return;
   const cur = getCurrentStackEntry();
   if (cur) {
@@ -98,8 +113,10 @@ export function updateCurrentState(stateUpdates) {
         currentQuery = qs;
       }
     }
-    if (_activeRoot && typeof _activeRoot.scrollTop === "number") {
-      cur.scrollTop = _activeRoot.scrollTop;
+    // 遷移・復元中や preserveScroll 指定時は保存済みの scrollTop を 0 で潰さない。
+    // 通常時も _activeRoot.scrollTop だけでなく window.scrollY を正しく読む。
+    if (!preserveScroll && !_isNavigating) {
+      cur.scrollTop = readCurrentScrollTop();
     }
     persistNavStack();
     saveLastView({
@@ -109,6 +126,52 @@ export function updateCurrentState(stateUpdates) {
       scrollTop: cur.scrollTop || 0,
       state: cur.state,
     });
+  }
+}
+
+/**
+ * 直前画面に応じた具体的な戻るボタンラベルを返す
+ * @param {string} [fallbackLabel="戻る"]
+ */
+export function getBackLabel(fallbackLabel = "戻る") {
+  if (navStack.length < 2) return fallbackLabel;
+  const prev = navStack[navStack.length - 2];
+  if (!prev || !prev.name) return fallbackLabel;
+  const truncate = (s, max = 14) => {
+    const str = String(s || "").trim();
+    if (!str) return "";
+    return str.length > max ? `${str.slice(0, max)}…` : str;
+  };
+  switch (prev.name) {
+    case "library": {
+      const tab = prev.state?.activeTab || prev.params?.tab || "";
+      if (tab === "artists") return "アーティスト一覧";
+      if (tab === "albums") return "アルバム一覧";
+      if (tab === "tracks") return "曲一覧";
+      return "ライブラリ";
+    }
+    case "artist": {
+      const name = truncate(prev.state?.artistName || prev.params?.name || "");
+      return name || "アーティスト";
+    }
+    case "album": {
+      const title = truncate(prev.state?.albumTitle || "");
+      return title || "アルバム";
+    }
+    case "playlists":
+      return "プレイリスト一覧";
+    case "playlist": {
+      const name = truncate(prev.state?.playlistName || "");
+      return name || "プレイリスト";
+    }
+    case "player":
+      return "プレイヤー";
+    case "settings":
+      return "設定";
+    case "stats":
+      return "統計";
+    default:
+      return fallbackLabel;
   }
 }
 
@@ -191,11 +254,7 @@ export function start(root, fallback = "player") {
     });
   }
 
-  const readScrollTop = () => {
-    if (root && root.scrollTop > 0) return root.scrollTop;
-    if (typeof window !== "undefined") return window.scrollY || document.documentElement?.scrollTop || 0;
-    return 0;
-  };
+  const readScrollTop = () => readCurrentScrollTop();
   const writeScrollTop = (y) => {
     const pos = Math.max(0, Number(y) || 0);
     if (root) root.scrollTop = pos;
@@ -204,10 +263,45 @@ export function start(root, fallback = "player") {
     }
   };
 
+  // 「↑ 先頭へ戻る」フローティングボタンの初期化（全一覧画面共通）
+  let scrollTopBtn = null;
+  if (typeof document !== "undefined" && document.body && typeof document.createElement === "function") {
+    scrollTopBtn = document.getElementById("btn-scroll-top-fab");
+    if (!scrollTopBtn) {
+      scrollTopBtn = document.createElement("button");
+      scrollTopBtn.id = "btn-scroll-top-fab";
+      scrollTopBtn.type = "button";
+      scrollTopBtn.className = "scroll-top-fab";
+      scrollTopBtn.setAttribute("aria-label", "先頭へ戻る");
+      scrollTopBtn.setAttribute("title", "先頭へ戻る");
+      scrollTopBtn.innerHTML = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z"/></svg>';
+      scrollTopBtn.hidden = true;
+      scrollTopBtn.addEventListener("click", () => {
+        if (root) {
+          try { root.scrollTo({ top: 0, behavior: "smooth" }); } catch { root.scrollTop = 0; }
+        }
+        if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+          try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch { window.scrollTo(0, 0); }
+        }
+      });
+      document.body.appendChild(scrollTopBtn);
+    }
+  }
+  const updateScrollTopFab = (y) => {
+    if (!scrollTopBtn) return;
+    const hideRoute = currentRoute === "player" || currentRoute === "welcome";
+    const visible = !hideRoute && y > 380;
+    scrollTopBtn.hidden = !visible;
+    scrollTopBtn.classList.toggle("is-visible", visible);
+  };
+
   // スクロール位置の自動追従保存（window と root 両対応・600ms デバウンス）
   let scrollSaveTimer = null;
   const onScrollUpdate = () => {
     const curY = readScrollTop();
+    updateScrollTopFab(curY);
+    // 画面遷移・復元中の layout collapse (scrollY=0) で戻り先の scrollTop を潰さない
+    if (_isNavigating) return;
     if (currentRoute && currentRoute !== "welcome") {
       const cur = getCurrentStackEntry();
       if (cur) {
@@ -216,6 +310,7 @@ export function start(root, fallback = "player") {
     }
     clearTimeout(scrollSaveTimer);
     scrollSaveTimer = setTimeout(() => {
+      if (_isNavigating) return;
       const savedY = readScrollTop();
       if (currentRoute && currentRoute !== "welcome") {
         const cur = getCurrentStackEntry();
@@ -408,7 +503,19 @@ async function navigate(name, query, root, fallback) {
   currentRoute = name;
   currentQuery = query;
 
+  // 遷移開始時点で復元すべき目標スクロール位置を確実に退避しておく
+  // （root.innerHTML = "" や mount() 内の処理で上書きされるのを完全に防ぐ）
+  const preCurStack = getCurrentStackEntry();
+  const last = getLastView();
+  const savedTargetScroll =
+    (preCurStack && preCurStack.name === name && typeof preCurStack.scrollTop === "number" && preCurStack.scrollTop > 0)
+      ? preCurStack.scrollTop
+      : (last && (last.hash === (typeof location !== "undefined" ? location.hash : "") || (last.name === name && last.query === query))
+        ? (Number(last.scrollTop) || 0)
+        : 0);
+
   const performTransition = async () => {
+    _isNavigating = true;
     // 既存ビューのクリーンアップ
     if (typeof currentCleanup === "function") {
       try { currentCleanup(); } catch (e) { console.warn("cleanup failed", e); }
@@ -444,18 +551,50 @@ async function navigate(name, query, root, fallback) {
         }
       };
       const curStack = getCurrentStackEntry();
-      const last = getLastView();
-      const targetScroll = (curStack && typeof curStack.scrollTop === "number" && curStack.scrollTop > 0)
-        ? curStack.scrollTop
-        : (last && (last.hash === location.hash || (last.name === name && last.query === query)) ? (last.scrollTop || 0) : 0);
+      const targetScroll = Math.max(
+        savedTargetScroll,
+        (curStack && curStack.name === name && typeof curStack.scrollTop === "number" && curStack.scrollTop > 0) ? curStack.scrollTop : 0
+      );
+      if (curStack && curStack.name === name) {
+        curStack.scrollTop = targetScroll;
+      }
 
       if (typeof targetScroll === "number" && targetScroll > 0) {
+        let userInterrupted = false;
+        const onUserInteract = () => { userInterrupted = true; };
+        const removeInteract = () => {
+          if (typeof window !== "undefined") {
+            window.removeEventListener("wheel", onUserInteract);
+            window.removeEventListener("touchstart", onUserInteract);
+            window.removeEventListener("pointerdown", onUserInteract);
+          }
+        };
+        if (typeof window !== "undefined") {
+          window.addEventListener("wheel", onUserInteract, { passive: true, once: true });
+          window.addEventListener("touchstart", onUserInteract, { passive: true, once: true });
+          window.addEventListener("pointerdown", onUserInteract, { passive: true, once: true });
+        }
+
         applyScrollPos(targetScroll);
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            if (myNav === navSeq && !userInterrupted) applyScrollPos(targetScroll);
+          });
+        }
         // DOM の非同期レンダリング完了を待って確実にスクロール位置を復元
-        setTimeout(() => { if (myNav === navSeq) applyScrollPos(targetScroll); }, 50);
-        setTimeout(() => { if (myNav === navSeq) applyScrollPos(targetScroll); }, 180);
+        setTimeout(() => {
+          if (myNav === navSeq && !userInterrupted) applyScrollPos(targetScroll);
+        }, 60);
+        setTimeout(() => {
+          removeInteract();
+          if (myNav === navSeq) {
+            if (!userInterrupted) applyScrollPos(targetScroll);
+            _isNavigating = false;
+          }
+        }, 220);
       } else {
         applyScrollPos(0);
+        _isNavigating = false;
       }
 
       // 現在画面の状態を保存（welcome画面以外）
@@ -468,9 +607,20 @@ async function navigate(name, query, root, fallback) {
           state: curStack?.state || {},
         });
       }
+      // 先頭へ戻るFABの表示状態をルート切替に合わせて更新
+      if (typeof document !== "undefined") {
+        const fab = document.getElementById("btn-scroll-top-fab");
+        if (fab) {
+          const hideRoute = name === "player" || name === "welcome";
+          const visible = !hideRoute && (targetScroll || 0) > 380;
+          fab.hidden = !visible;
+          fab.classList.toggle("is-visible", visible);
+        }
+      }
     } catch (err) {
       // 陳腐化した遷移のエラーは握りつぶす（後発遷移の表示を壊さない）
       if (myNav !== navSeq) return;
+      _isNavigating = false;
       // mount 失敗。早期確定した currentRoute を無効化し、同一ルートへの再遷移
       // (リトライ) を可能にする（さもないと同一判定で弾かれ再試行できない）。
       currentRoute = null;

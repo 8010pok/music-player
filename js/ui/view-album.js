@@ -11,7 +11,7 @@ import { groupTracksIntoAlbums, parseTrackIndex, getAlbumKey } from "../metadata
 import { setQueueAndPlay, setShuffleMode, stopPlayback, prewarmTrack, prewarmTracks, playNextTrack, addToQueueEnd } from "../player/audio-engine.js";
 import { appState } from "../state.js";
 import { getArtworkUrl, releaseArtwork } from "./artwork-cache.js";
-import { go, back } from "../router.js";
+import { go, back, getBackLabel, updateCurrentState } from "../router.js";
 import { escapeHtml, escapeAttr, toast, confirm, openModal, dismissActiveModal, closeActiveModalSync, promptForm } from "./components.js";
 import { editTrackMetadata, editAlbumMetadata, editSelectedTracksMetadata } from "./metadata-editor.js";
 import { openPlayerSoundModal } from "./view-player.js";
@@ -54,9 +54,26 @@ export async function mount(root, options = {}) {
   // 離脱ガード（await 中に別画面へ遷移していた場合は描画しない）
   if (((location.hash.match(/^#\/([^?]+)/) || [])[1]) !== "album") return;
 
-  root.innerHTML = render(album);
+  updateCurrentState({ albumTitle: album.title }, { preserveScroll: true });
+
+  // 同じアーティストの他アルバムを抽出
+  const normArtist = (album.albumArtist || "").trim().toLowerCase();
+  const relatedAlbums = normArtist && normArtist !== "(不明アーティスト)" && normArtist !== "(不明)"
+    ? allAlbums.filter((a) => a.key !== album.key && (a.albumArtist || "").trim().toLowerCase() === normArtist)
+    : [];
+
+  root.innerHTML = render(album, relatedAlbums);
   const refs = collectRefs(root);
   updateAlbumBulkBarUI(refs);
+
+  // 同アーティスト他アルバムクリック遷移
+  const relatedGrid = root.querySelector("#album-related-grid");
+  if (relatedGrid) {
+    relatedGrid.addEventListener("click", (e) => {
+      const card = e.target.closest(".album-card");
+      if (card?.dataset?.key) go("album", { key: card.dataset.key });
+    });
+  }
 
   // ★ アルバム画面を開いた時点で楽曲を先行プリウォーム（キャッシュ済み曲のみ最大5曲）
   if (album && Array.isArray(album.tracks)) {
@@ -314,7 +331,7 @@ async function reloadAlbumAfterTrackEdit(root, updatedTrack) {
   }
 }
 
-function render(alb) {
+function render(alb, relatedAlbums = []) {
   const artUrl = alb.artworkTrack ? getArtworkUrl(alb.artworkTrack) : null;
   const artImg = artUrl
     ? `<img class="album-detail-art" src="${escapeAttr(artUrl)}" alt="${escapeAttr(alb.title)}" />`
@@ -328,13 +345,37 @@ function render(alb) {
   metaParts.push(`${alb.trackCount}曲`);
   metaParts.push(totalStr);
   const metaStr = metaParts.join(" • ");
+  const backLabel = getBackLabel("アルバム一覧");
+
+  const relatedHtml = relatedAlbums.length > 0 ? `
+    <div class="album-related-section">
+      <div class="artist-section-title">${escapeHtml(alb.albumArtist)} の他のアルバム (${relatedAlbums.length})</div>
+      <div class="album-grid album-related-grid" id="album-related-grid" role="list">
+        ${relatedAlbums.slice(0, 8).map((ra) => {
+          const rArt = ra.artworkTrack ? getArtworkUrl(ra.artworkTrack) : null;
+          const rImg = rArt
+            ? `<img class="album-card-art" src="${escapeAttr(rArt)}" alt="${escapeAttr(ra.title)}" loading="lazy" decoding="async" />`
+            : `<div class="album-card-art album-card-placeholder">💿</div>`;
+          return `
+            <article class="album-card" data-key="${escapeAttr(ra.key)}" role="listitem" tabindex="0">
+              <div class="album-card-art-wrap">${rImg}</div>
+              <div class="album-card-body">
+                <h3 class="album-card-title">${escapeHtml(ra.title)}</h3>
+                <div class="album-card-meta">${escapeHtml(ra.year ? ra.year + " • " : "")}${ra.trackCount} 曲</div>
+              </div>
+            </article>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  ` : "";
 
   return `
     <section class="album-detail-view">
       <div class="album-detail-nav">
-        <button class="album-nav-back-btn" id="btn-album-back" title="ライブラリへ戻る">
+        <button class="album-nav-back-btn" id="btn-album-back" title="${escapeAttr(backLabel)}へ戻る">
           <svg class="ic" viewBox="0 0 24 24"><path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
-          <span>ライブラリ</span>
+          <span>${escapeHtml(backLabel)}</span>
         </button>
       </div>
 
@@ -404,6 +445,7 @@ function render(alb) {
       <ul class="album-track-list" id="album-track-list">
         ${renderTrackRows(alb)}
       </ul>
+      ${relatedHtml}
     </section>
   `;
 }

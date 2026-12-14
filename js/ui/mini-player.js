@@ -7,7 +7,7 @@
  */
 
 import { appState } from "../state.js";
-import { togglePlay, playNext, playPrev, resolveTrackArtworkFromQueue, toAbsoluteUrl } from "../player/audio-engine.js";
+import { togglePlay, playNext, playPrev, resolveTrackArtworkFromQueue, toAbsoluteUrl, getSleepTimerState } from "../player/audio-engine.js";
 import { go } from "../router.js";
 import { getArtworkUrl } from "./artwork-cache.js";
 import { escapeHtml } from "./components.js";
@@ -55,13 +55,61 @@ export function initMiniPlayer() {
     }
   });
 
+  // スワイプジェスチャー（左右: 次曲/前曲、上: プレイヤー展開）
+  let swipeStartX = 0;
+  let swipeStartY = 0;
+  let swipeActive = false;
+  let suppressClickAfterSwipe = false;
+
+  root.addEventListener("pointerdown", (e) => {
+    if (e.target.closest && e.target.closest("button")) return;
+    swipeActive = true;
+    swipeStartX = e.clientX;
+    swipeStartY = e.clientY;
+  }, { passive: true });
+
+  root.addEventListener("pointerup", (e) => {
+    if (!swipeActive) return;
+    swipeActive = false;
+    const dx = e.clientX - swipeStartX;
+    const dy = e.clientY - swipeStartY;
+    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+      suppressClickAfterSwipe = true;
+      setTimeout(() => { suppressClickAfterSwipe = false; }, 350);
+      if (dx < 0) playNext();
+      else playPrev();
+    } else if (dy <= -36 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+      suppressClickAfterSwipe = true;
+      setTimeout(() => { suppressClickAfterSwipe = false; }, 350);
+      go("player");
+    }
+  }, { passive: true });
+
+  root.addEventListener("pointercancel", () => { swipeActive = false; }, { passive: true });
+
   // クリックで再生画面へ（操作ボタン以外）
   root.addEventListener("click", (e) => {
+    if (suppressClickAfterSwipe) {
+      suppressClickAfterSwipe = false;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const t = e.target;
     if (t === playBtn || t === prevBtn || t === nextBtn) return;
     if (t.closest && t.closest("button")) return;
     go("player");
   });
+
+  // スリープタイマー残り時間バッジ（動的生成・DOM負荷最小）
+  let sleepBadge = document.getElementById("mini-sleep-badge");
+  if (!sleepBadge && artistEl && artistEl.parentNode) {
+    sleepBadge = document.createElement("span");
+    sleepBadge.id = "mini-sleep-badge";
+    sleepBadge.className = "mini-sleep-badge";
+    sleepBadge.hidden = true;
+    artistEl.parentNode.appendChild(sleepBadge);
+  }
 
   playBtn.addEventListener("click", (e) => { e.stopPropagation(); togglePlay(); });
   prevBtn.addEventListener("click", (e) => { e.stopPropagation(); playPrev(); });
@@ -128,6 +176,26 @@ export function initMiniPlayer() {
     const cur = s.currentTime || 0;
     if (progressFill) {
       progressFill.style.width = dur > 0 ? `${Math.min(100, (cur / dur) * 100)}%` : "0%";
+    }
+
+    // スリープタイマー残り時間バッジ更新（読み取りのみ）
+    if (sleepBadge && typeof getSleepTimerState === "function") {
+      try {
+        const st = getSleepTimerState();
+        if (st && st.active) {
+          if (st.mode === "end-of-track") {
+            sleepBadge.textContent = "🌙 曲終了時";
+          } else {
+            const mins = Math.max(1, Math.ceil((st.remainingMs || 0) / 60000));
+            sleepBadge.textContent = `🌙 ${mins}分`;
+          }
+          sleepBadge.hidden = false;
+        } else {
+          sleepBadge.hidden = true;
+        }
+      } catch {
+        sleepBadge.hidden = true;
+      }
     }
 
     // アートワーク（曲自身 ➔ キュー内の同一アルバム曲 ➔ デフォルトアイコンの順で解決）

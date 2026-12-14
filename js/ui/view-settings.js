@@ -112,6 +112,54 @@ export async function mount(root) {
   root.innerHTML = render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, driveConnected);
   const refs = collect(root);
 
+  // ===== 設定セクションのアコーディオン化 & クイックジャンプバー =====
+  const sections = Array.from(root.querySelectorAll(".settings-section"));
+  if (sections.length > 0) {
+    const jumpBar = document.createElement("nav");
+    jumpBar.className = "settings-jump-bar";
+    jumpBar.setAttribute("aria-label", "設定カテゴリジャンプ");
+    sections.forEach((sec, idx) => {
+      const h2 = sec.querySelector(":scope > h2");
+      if (!h2) return;
+      if (!sec.id) sec.id = `settings-sec-${idx}`;
+      const rawTitle = (h2.textContent || "").trim();
+      const shortTitle = rawTitle.replace(/\s*\(.*?\)\s*/g, "").slice(0, 14);
+      // h2 をクリック可能なアコーディオントグルにする
+      h2.classList.add("settings-section-heading");
+      h2.setAttribute("role", "button");
+      h2.setAttribute("tabindex", "0");
+      h2.setAttribute("aria-expanded", "true");
+      const toggleSec = () => {
+        const collapsed = sec.classList.toggle("is-collapsed");
+        h2.setAttribute("aria-expanded", String(!collapsed));
+      };
+      h2.addEventListener("click", toggleSec);
+      h2.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          toggleSec();
+        }
+      });
+
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = "settings-jump-pill";
+      pill.textContent = shortTitle;
+      pill.addEventListener("click", () => {
+        sec.classList.remove("is-collapsed");
+        h2.setAttribute("aria-expanded", "true");
+        if (typeof sec.scrollIntoView === "function") {
+          sec.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+      jumpBar.appendChild(pill);
+    });
+    const settingsView = root.querySelector(".settings-view");
+    if (settingsView && settingsView.firstChild) {
+      settingsView.insertBefore(jumpBar, settingsView.firstChild);
+    }
+  }
+
   // ===== スクロブルキュー件数のリアルタイム購読 =====
   // appState.scrobbleQueueCount が変化したら、再描画せず該当 DOM だけ更新する。
   // 再生中に新しい曲がキューに登録された場合、設定画面を開いていてもその場で
@@ -1249,6 +1297,10 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
             <button class="btn" id="btn-gdrive-clear-cache" style="white-space:nowrap;">🗑 キャッシュ消去</button>
           </div>
         </div>
+      </div>
+
+      <div class="settings-section" id="settings-sec-youtube">
+        <h2>▶ YouTube 取り込み</h2>
         <div class="settings-row">
           <div>
             <div class="label">YouTube 音源保存 & カット編集</div>
