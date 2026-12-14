@@ -48,7 +48,7 @@ export async function openNormalizeModal(track, opts = {}) {
   container.innerHTML = `
     <style>
       .norm-modal { font-size: 13px; color: var(--fg); }
-      .norm-card { background: var(--bg-elev-1); border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid var(--border); }
+      .norm-card { background: var(--bg-elev); border-radius: 12px; padding: 14px; margin-bottom: 12px; border: 1px solid var(--border); }
       .norm-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
       .norm-badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; background: var(--bg-elev-2); color: var(--fg-muted); }
       .norm-badge.accent { background: rgba(0, 113, 227, 0.15); color: var(--accent); }
@@ -179,7 +179,7 @@ export async function openNormalizeModal(track, opts = {}) {
       </div>
 
       <!-- 基準曲選択オーバーレイ -->
-      <div id="norm-ref-picker-overlay" style="display: none; position: absolute; inset: 0; background: var(--bg-elev-1); z-index: 100; border-radius: 12px; padding: 16px; flex-direction: column; box-shadow: 0 4px 24px rgba(0,0,0,0.3);">
+      <div id="norm-ref-picker-overlay" style="display: none; position: absolute; inset: 0; background: var(--bg-elev); z-index: 100; border-radius: 12px; padding: 16px; flex-direction: column; box-shadow: 0 4px 24px rgba(0,0,0,0.3);">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
           <h3 style="margin: 0; font-size: 14px; font-weight: 700;">🎯 音量の基準にする曲を選択</h3>
           <button type="button" class="btn" id="btn-norm-close-ref" style="font-size: 11px; padding: 3px 8px;">✕ 閉じる</button>
@@ -204,19 +204,10 @@ export async function openNormalizeModal(track, opts = {}) {
   let previewGainNode = null;
   let isPreviewPlaying = false;
 
-  const mo = new MutationObserver(() => {
-    if (!document.body.contains(container)) {
-      cleanupPreview();
-      mo.disconnect();
-    }
-  });
-  if (typeof document !== "undefined" && document.body) {
-    mo.observe(document.body, { childList: true, subtree: true });
-  }
-
   const modal = openModal({
     title: "🔊 音量ノーマライズ (Google Drive / ローカル)",
     body: container,
+    onClose: () => cleanupPreview(),
     actions: [
       {
         label: "キャンセル",
@@ -499,7 +490,7 @@ export async function openNormalizeModal(track, opts = {}) {
         refListBox.appendChild(item);
       }
     } catch (e) {
-      refListBox.innerHTML = `<div style="padding: 10px; color: var(--err);">読込エラー: ${escapeHtml(e.message)}</div>`;
+      refListBox.innerHTML = `<div style="padding: 10px; color: var(--danger);">読込エラー: ${escapeHtml(e.message)}</div>`;
     }
   }
 
@@ -586,7 +577,7 @@ export async function openNormalizeModal(track, opts = {}) {
     } catch (e) {
       console.error("[norm-modal] 音源解析エラー:", e);
       analyzingWrap.innerHTML = `
-        <div style="color: var(--err); font-weight: 600; margin-bottom: 6px;">
+        <div style="color: var(--danger); font-weight: 600; margin-bottom: 6px;">
           ✕ 音源データの読み込み・解析に失敗しました
         </div>
         <div style="font-size: 11px; color: var(--fg-muted);">

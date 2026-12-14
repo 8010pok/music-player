@@ -24,6 +24,66 @@ const PBKDF2_ITER = 100_000;
 const KEY_LEN = 256;
 const SALT_LEN = 16;
 const IV_LEN = 12;
+const KEYSTORE_DB = "music-player-keystore";
+const KEYSTORE_STORE = "keys";
+const KEYSTORE_ID = "master-aes-gcm";
+const V2_PREFIX = "v2:";
+
+let _cachedDeviceKey = null;
+
+function openKeystoreDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(new Error("IndexedDB unavailable"));
+      return;
+    }
+    const req = indexedDB.open(KEYSTORE_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(KEYSTORE_STORE)) {
+        db.createObjectStore(KEYSTORE_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("Keystore open failed"));
+  });
+}
+
+async function getOrCreateNonExtractableKey() {
+  if (_cachedDeviceKey) return _cachedDeviceKey;
+  if (typeof indexedDB === "undefined" || !crypto?.subtle) return null;
+  try {
+    const db = await openKeystoreDb();
+    const existing = await new Promise((resolve, reject) => {
+      const tx = db.transaction(KEYSTORE_STORE, "readonly");
+      const req = tx.objectStore(KEYSTORE_STORE).get(KEYSTORE_ID);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+    if (existing) {
+      db.close();
+      _cachedDeviceKey = existing;
+      return existing;
+    }
+    const key = await crypto.subtle.generateKey(
+      { name: "AES-GCM", length: KEY_LEN },
+      false, // non-extractable: 鍵バイト列を JS から取り出せない
+      ["encrypt", "decrypt"]
+    );
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(KEYSTORE_STORE, "readwrite");
+      tx.objectStore(KEYSTORE_STORE).put(key, KEYSTORE_ID);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error("Keystore write aborted"));
+    });
+    db.close();
+    _cachedDeviceKey = key;
+    return key;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * 端末固有のパスフレーズを構成する。
@@ -79,10 +139,26 @@ function base64ToBytes(b64) {
 
 /**
  * 文字列を暗号化して base64 を返す
+ * ブラウザ環境では IndexedDB に保存した非抽出可能 (extractable: false) AES-256-GCM 鍵を使用 ("v2:" プレフィックス)。
+ * IndexedDB 非対応環境（テスト等）では従来 PBKDF2 方式へフォールバック。
  */
 export async function encryptString(plain) {
-  const salt = crypto.getRandomValues(new Uint8Array(SALT_LEN));
   const iv = crypto.getRandomValues(new Uint8Array(IV_LEN));
+  const idbKey = await getOrCreateNonExtractableKey();
+  if (idbKey) {
+    const ct = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv },
+        idbKey,
+        new TextEncoder().encode(plain)
+      )
+    );
+    const out = new Uint8Array(IV_LEN + ct.byteLength);
+    out.set(iv, 0);
+    out.set(ct, IV_LEN);
+    return V2_PREFIX + bytesToBase64(out);
+  }
+  const salt = crypto.getRandomValues(new Uint8Array(SALT_LEN));
   const key = await deriveKey(devicePassphrase(), salt);
   const ct = new Uint8Array(
     await crypto.subtle.encrypt(
@@ -100,9 +176,21 @@ export async function encryptString(plain) {
 
 /**
  * base64 を復号して文字列を返す
- * 端末固有鍵で復号できない場合は例外
+ * v2 (IndexedDB 非抽出鍵) と旧形式 (PBKDF2 端末指紋鍵) の両方を透過的に復号する。
  */
 export async function decryptString(b64) {
+  if (typeof b64 === "string" && b64.startsWith(V2_PREFIX)) {
+    const buf = base64ToBytes(b64.slice(V2_PREFIX.length));
+    if (buf.byteLength < IV_LEN + 16) {
+      throw new Error("暗号文が短すぎます");
+    }
+    const idbKey = await getOrCreateNonExtractableKey();
+    if (!idbKey) throw new Error("暗号鍵ストアにアクセスできません");
+    const iv = buf.subarray(0, IV_LEN);
+    const ct = buf.subarray(IV_LEN);
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, idbKey, ct);
+    return new TextDecoder().decode(pt);
+  }
   const buf = base64ToBytes(b64);
   if (buf.byteLength < SALT_LEN + IV_LEN + 16) {
     throw new Error("暗号文が短すぎます");

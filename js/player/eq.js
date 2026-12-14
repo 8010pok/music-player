@@ -523,8 +523,8 @@ export function applyKeyShift(semitones, audioEl) {
       // 原曲キー: 100% 完全バイパス (Dry=1, Wet=0)
       pitchDryGain.gain.setValueAtTime(1, now);
       pitchWetGain.gain.setValueAtTime(0, now);
-    } else {
-      // キー変更: Worklet 経由 (Dry=0, Wet=1)
+    } else if (pitchShifterNode) {
+      // キー変更: Worklet 読込完了済みのときのみ Dry=0, Wet=1 へ切替（読込中/失敗時の無音化を防止）
       pitchDryGain.gain.setValueAtTime(0, now);
       pitchWetGain.gain.setValueAtTime(1, now);
     }
@@ -789,7 +789,7 @@ export function recoverAudioGraph(audioEl, { keyShift } = {}) {
   } else {
     applyEqGains({});
   }
-  applyPreamp(typeof pub.eqPreamp === "number" ? pub.eqPreamp : 0);
+  applyPreamp(typeof pub.preamp === "number" ? pub.preamp : 0);
   applyBassBoost(typeof pub.bassBoost === "number" ? pub.bassBoost : 0);
   applyCompressor(pub.compressor || "off");
   applyPan(typeof pub.pan === "number" ? pub.pan : 0);

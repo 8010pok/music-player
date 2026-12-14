@@ -9,12 +9,30 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 async function test() {
   console.log("=== Testing api/youtube.js handler ===");
 
-  // 1. OPTIONS preflight
-  const optReq = new Request("http://localhost/api/youtube", { method: "OPTIONS" });
+  // 1. OPTIONS preflight (同一オリジンのみ許可、クロスオリジンは 403 拒否)
+  const optReq = new Request("http://localhost/api/youtube", {
+    method: "OPTIONS",
+    headers: { Origin: "http://localhost", Host: "localhost" },
+  });
   const optRes = await handler(optReq);
   strictEqual(optRes.status, 204);
-  strictEqual(optRes.headers.get("access-control-allow-origin"), "*");
-  console.log("  ✓ OPTIONS preflight test passed");
+  strictEqual(optRes.headers.get("access-control-allow-origin"), "http://localhost");
+  strictEqual(optRes.headers.get("x-content-type-options"), "nosniff");
+
+  const crossReq = new Request("http://localhost/api/youtube?action=info&id=dQw4w9WgXcQ", {
+    headers: { Origin: "https://evil.example", Host: "localhost", "Sec-Fetch-Site": "cross-site" },
+  });
+  const crossRes = await handler(crossReq);
+  strictEqual(crossRes.status, 403);
+
+  const ssrfReq = new Request("http://localhost/api/youtube?action=stream&url=https://evil.example/xss.html");
+  const ssrfRes = await handler(ssrfReq);
+  strictEqual(ssrfRes.status, 400);
+
+  const badIdReq = new Request("http://localhost/api/youtube?action=info&id=../../etc/passwd");
+  const badIdRes = await handler(badIdReq);
+  strictEqual(badIdRes.status, 400);
+  console.log("  ✓ OPTIONS preflight, same-origin, SSRF & ID validation tests passed");
 
   // 2. Info request
   const infoReq = new Request("http://localhost/api/youtube?action=info&id=dQw4w9WgXcQ");
@@ -27,11 +45,12 @@ async function test() {
 
   // 3. Stream request with Range
   const streamReq = new Request("http://localhost/api/youtube?action=stream&id=dQw4w9WgXcQ", {
-    headers: { Range: "bytes=0-1023" }
+    headers: { Range: "bytes=0-1023", Origin: "http://localhost", Host: "localhost" }
   });
   const streamRes = await handler(streamReq);
   strictEqual(streamRes.status, 206);
-  strictEqual(streamRes.headers.get("access-control-allow-origin"), "*");
+  strictEqual(streamRes.headers.get("access-control-allow-origin"), "http://localhost");
+  strictEqual(streamRes.headers.get("x-content-type-options"), "nosniff");
   const streamBuf = await streamRes.arrayBuffer();
   strictEqual(streamBuf.byteLength, 1024);
   console.log("  ✓ action=stream test passed, received bytes:", streamBuf.byteLength);

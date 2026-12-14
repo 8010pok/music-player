@@ -163,10 +163,12 @@ export function stripVideoTracksFromMp4(arrayBuffer) {
 export async function extractAudioBufferFromVideoBlob(videoBlob) {
   if (!videoBlob) throw new Error("動画データが見つかりませんでした");
 
+  const OfflineAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC) throw new Error("Web Audio API がサポートされていません");
+  if (!OfflineAC && !AC) throw new Error("Web Audio API がサポートされていません");
 
-  const audioCtx = new AC();
+  const isOffline = Boolean(OfflineAC);
+  const audioCtx = isOffline ? new OfflineAC(1, 1, 44100) : new AC();
   try {
     const arrayBuffer = await videoBlob.arrayBuffer();
 
@@ -194,7 +196,9 @@ export async function extractAudioBufferFromVideoBlob(videoBlob) {
     console.warn("[video-audio-extractor] 音声抽出エラー:", err);
     throw new Error(err.message || "動画から音声を抽出できませんでした");
   } finally {
-    try { await audioCtx.close(); } catch (_) {}
+    if (!isOffline) {
+      try { await audioCtx.close(); } catch (_) {}
+    }
   }
 }
 
@@ -369,8 +373,8 @@ export async function encodeVideoAudioTrack(audioBuffer, {
 
   if (onProgress) onProgress(15);
 
-  // 1. ラウドネス解析
-  const loudness = analyzeAudioLoudness(audioBuffer);
+  // 1. ラウドネス解析（トリミング指定区間のみを解析して正確なノーマライズを行う）
+  const loudness = analyzeAudioLoudness(audioBuffer, { startTime: start, endTime: end });
   if (onProgress) onProgress(35);
 
   // 2. ノーマライズゲイン算出

@@ -13,7 +13,7 @@ export function toast(msg, kind = "info", ms = 2500, action = null) {
   const root = document.getElementById("toast-root");
   if (!root) return;
   const el = document.createElement("div");
-  el.className = "toast" + (kind === "ok" ? " is-ok" : kind === "err" ? " is-err" : "");
+  el.className = "toast" + (kind === "ok" ? " is-ok" : kind === "err" ? " is-err" : kind === "warn" ? " is-warn" : "");
 
   const span = document.createElement("span");
   span.textContent = msg;
@@ -95,7 +95,16 @@ let currentModalInstance = null;
  *   onClick が false を返すとモーダルが閉じない
  * @returns {Promise<void>}
  */
-export function openModal({ title, body, bodyHtml, actions, buttons } = {}) {
+let modalTitleSeq = 0;
+
+function getFocusableElements(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return [];
+  return Array.from(
+    container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+  ).filter((el) => !el.hidden && el.offsetParent !== null);
+}
+
+export function openModal({ title, body, bodyHtml, actions, buttons, onClose } = {}) {
   const resolvedBody = body !== undefined ? body : bodyHtml;
   const resolvedActions = Array.isArray(actions) ? actions : (Array.isArray(buttons) ? buttons : []);
   let modalRef = null;
@@ -105,6 +114,10 @@ export function openModal({ title, body, bodyHtml, actions, buttons } = {}) {
     const root = document.getElementById("modal-root");
     if (!root) { resolve(); return; }
 
+    const prevFocused = (typeof document !== "undefined" && typeof HTMLElement !== "undefined" && document.activeElement instanceof HTMLElement)
+      ? document.activeElement
+      : null;
+
     // 既に開いているモーダルがあれば、そのリスナー等を確実に解放し、直前の Promise を解決
     if (currentModalInstance && typeof currentModalInstance.cleanup === "function") {
       currentModalInstance.cleanup({ keepVisible: true });
@@ -112,14 +125,25 @@ export function openModal({ title, body, bodyHtml, actions, buttons } = {}) {
 
     root.innerHTML = "";
     root.hidden = false;
+    if (document.body && document.body.classList) document.body.classList.add("modal-open");
 
     const modal = document.createElement("div");
     modal.className = "modal";
+    if (typeof modal.setAttribute === "function") {
+      modal.setAttribute("role", "dialog");
+      modal.setAttribute("aria-modal", "true");
+    }
+    modal.tabIndex = -1;
     modalRef = modal;
 
     if (title) {
       const h = document.createElement("h2");
+      const titleId = `modal-title-${++modalTitleSeq}`;
+      h.id = titleId;
       h.textContent = title;
+      if (typeof modal.setAttribute === "function") {
+        modal.setAttribute("aria-labelledby", titleId);
+      }
       modal.appendChild(h);
     }
 
@@ -135,25 +159,37 @@ export function openModal({ title, body, bodyHtml, actions, buttons } = {}) {
     actionsWrap.className = "modal-actions";
 
     // キーボード操作（全ダイアログ共通）:
-    //   - Enter:  primary ボタン（送信/OK）を押下。promptForm の入力中に Enter で
-    //             送信できるようにする。danger 確認（削除等）は primary を持たない
-    //             ため Enter では確定せず、誤操作による破壊的アクションを防ぐ。
-    //   - Escape: 先頭ボタン（慣例上キャンセル）を押下してダイアログを閉じる。
-    // 実際のボタン要素を click することで、各ボタンの onClick（resolve(true/false/
-    // null) 等）が正しく走り、Promise の取りこぼしが起きない。
+    //   - Tab / Shift+Tab: モーダル内フォーカストラップ
+    //   - Enter:  primary ボタン（送信/OK）を押下
+    //   - Escape: 先頭ボタン（慣例上キャンセル）を押下してダイアログを閉じる
     let lastCompositionEndedAt = 0;
     const onCompositionEnd = () => { lastCompositionEndedAt = Date.now(); };
     document.addEventListener("compositionend", onCompositionEnd);
 
     const onKeydown = (e) => {
-      // ★ IME 変換中（日本語入力など）の Enter/Escape は「変換確定 / 変換取消」の
-      //   操作であり、ダイアログ操作として扱ってはいけない。
-      //   e.isComposing が標準。keyCode=229 や直近の compositionend 直後も弾く。
       if (e.isComposing || e.keyCode === 229 || (Date.now() - lastCompositionEndedAt < 100)) return;
+      if (e.key === "Tab") {
+        const focusables = getFocusableElements(modal);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          modal.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !modal.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !modal.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       if (e.key === "Enter") {
-        // INPUT / TEXTAREA の入力中は勝手にモーダル送信しない（曲名・アーティスト編集等の日本語変換を保護）
         if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) {
-          // 単一 input フォーム (promptForm 等) で明示指定された場合のみ Enter 送信を許可
           if (e.target.dataset.enterSubmit !== "true") return;
         }
         const primary = modal.querySelector(".modal-actions .btn.primary");
@@ -179,12 +215,19 @@ export function openModal({ title, body, bodyHtml, actions, buttons } = {}) {
       document.removeEventListener("keydown", onKeydown);
       document.removeEventListener("compositionend", onCompositionEnd);
       root.removeEventListener("click", onRootClick);
+      if (typeof onClose === "function") {
+        try { onClose(); } catch {}
+      }
       if (!keepVisible) {
         // 次のモーダルが開かれていない場合のみ root を非表示・クリア
         if (currentModalInstance === instance) {
           root.hidden = true;
           root.innerHTML = "";
           currentModalInstance = null;
+          if (document.body && document.body.classList) document.body.classList.remove("modal-open");
+          if (prevFocused && prevFocused.isConnected && typeof prevFocused.focus === "function") {
+            try { prevFocused.focus(); } catch {}
+          }
         }
       }
       resolve();
@@ -200,6 +243,7 @@ export function openModal({ title, body, bodyHtml, actions, buttons } = {}) {
 
     if (resolvedActions.length === 0) {
       const ok = document.createElement("button");
+      ok.type = "button";
       ok.className = "btn primary";
       ok.textContent = "OK";
       ok.addEventListener("click", close);
@@ -207,6 +251,7 @@ export function openModal({ title, body, bodyHtml, actions, buttons } = {}) {
     } else {
       for (const a of resolvedActions) {
         const btn = document.createElement("button");
+        btn.type = "button";
         btn.className = a.className
           ? a.className
           : ("btn" + (a.primary ? " primary" : "") + (a.danger ? " danger" : ""));
@@ -228,8 +273,14 @@ export function openModal({ title, body, bodyHtml, actions, buttons } = {}) {
     modal.appendChild(actionsWrap);
     root.appendChild(modal);
 
-    // モーダル表示中のみ Enter/Escape を待ち受ける（close 時に解除）
+    // モーダル表示中のみ Tab/Enter/Escape を待ち受ける（close 時に解除）
     document.addEventListener("keydown", onKeydown);
+    // フォーカスをモーダル内へ移動
+    try {
+      const focusables = getFocusableElements(modal);
+      if (focusables.length > 0) focusables[0].focus();
+      else modal.focus();
+    } catch {}
   });
 
   p.el = modalRef;
@@ -306,9 +357,12 @@ export function promptForm(title, fields, { okLabel = "OK", cancelLabel = "キ�
     for (const f of fields) {
       const row = document.createElement("div");
       row.className = "modal-row";
+      const inputId = `prompt-field-${++modalTitleSeq}-${String(f.name || "f").replace(/[^a-zA-Z0-9_-]/g, "")}`;
       const label = document.createElement("label");
+      label.htmlFor = inputId;
       label.textContent = f.label;
       const input = document.createElement("input");
+      input.id = inputId;
       input.type = f.type || "text";
       input.value = f.value || "";
       input.placeholder = f.placeholder || "";

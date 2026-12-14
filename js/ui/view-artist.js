@@ -22,6 +22,10 @@ let artist = null;
 let unsubState = null;
 
 export async function mount(root) {
+  if (unsubState) {
+    unsubState();
+    unsubState = null;
+  }
   const params = parseQuery();
   const rawKey = params.key || "";
   const rawName = params.name || "";
@@ -148,13 +152,21 @@ export async function mount(root) {
     });
   }
 
-  // アルバムカードクリック委譲
+  // アルバムカードクリック & キーボード操作委譲
+  const openAlbumCard = (card) => {
+    const key = card?.dataset?.key;
+    if (key) go("album", { key });
+  };
   refs.albumGrid.addEventListener("click", (e) => {
-    const card = e.target.closest(".album-card");
-    if (!card) return;
-    const key = card.dataset.key;
-    if (key) {
-      go("album", { key });
+    openAlbumCard(e.target.closest(".album-card"));
+  });
+  refs.albumGrid.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      const card = e.target.closest(".album-card");
+      if (card) {
+        e.preventDefault();
+        openAlbumCard(card);
+      }
     }
   });
 
@@ -211,7 +223,7 @@ function render(art) {
   return `
     <section class="artist-detail-view">
       <div class="artist-detail-nav">
-        <button class="btn icon-btn" id="btn-artist-back" title="戻る">← 戻る</button>
+        <button class="album-nav-back-btn" id="btn-artist-back" aria-label="戻る">← 戻る</button>
       </div>
 
       <div class="artist-detail-header">
@@ -234,7 +246,7 @@ function render(art) {
       <!-- アルバム一覧セクション (リリース順 / タイトル順) -->
       <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 18px; margin-bottom: 8px;">
         <div class="artist-section-title" style="margin: 0;">アルバム (${art.albumCount})</div>
-        <select id="artist-album-sort" style="font-size: 11px; padding: 3px 8px; border-radius: 6px; background: var(--bg-surface, var(--bg-elev)); color: var(--fg); border: 1px solid var(--border-color, var(--border)); cursor: pointer;">
+        <select id="artist-album-sort" aria-label="アルバムの並び順" style="font-size: 11px; padding: 3px 8px; border-radius: 6px; background: var(--bg-elev); color: var(--fg); border: 1px solid var(--border); cursor: pointer;">
           <option value="year-asc" selected>リリース順 (古い順)</option>
           <option value="year-desc">リリース順 (新しい順)</option>
           <option value="title-asc">アルバム名 (昇順)</option>

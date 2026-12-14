@@ -2,18 +2,9 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
-  <meta name="theme-color" content="#000000" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0b10" />
   <meta name="description" content="ローカル音源を再生し、Last.fmにスクロブル・自分の統計を表示する統合PWA" />
-
-  <!--
-    [推奨ハードニング] Content-Security-Policy (多層防御)。出力は escapeHtml 済みだが、CSP を入れると
-    XSS の被害を更に限定できる。下記は本アプリの実 fetch/読込先に合わせた起点案。導入時は必ずプレビューで
-    全機能(再生=media blob / アートワーク=img blob+data+Last.fm CDN / 統計取得=connect ws.audioscrobbler.com /
-    Chart.js=script jsdelivr / Worker=worker self / インライン style 属性)を検証してから有効化すること
-    (誤指定は表示・再生・取得を黙って壊す)。未検証のまま有効化しないため現状はコメントとして残す:
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https://ws.audioscrobbler.com; worker-src 'self'; manifest-src 'self'; base-uri 'self'">
-  -->
 
   <!-- iOS PWA 対応 -->
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -44,7 +35,7 @@
   <link rel="stylesheet" href="css/views.css" />
 
   <!-- Google Identity Services (事前読込によりユーザー操作時のポップアップブロックを防止) -->
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="https://accounts.google.com/gsi/client" referrerpolicy="no-referrer" async defer></script>
 </head>
 <body>
   <!-- ============================================================
@@ -132,15 +123,9 @@
   <!-- モーダル領域 -->
   <div id="modal-root" class="modal-root" hidden></div>
 
-  <!--
-    Chart.js (統計画面で使用、SW でキャッシュ可能)
-    crossorigin="anonymous": CDN へのクレデンシャル(Cookie等)送信を防ぐ
-    referrerpolicy="no-referrer": Referer ヘッダから本サイトURL を CDN に漏らさない
-    バージョンを 4.4.4 にピン留めして、CDN 上でファイル差し替えが起きても URL は変わらないようにしている
-    ※ SRI(integrity 属性)は未付与。改ざん検知を強化するなら jsdelivr の SRI ハッシュ
-      (sha384-…)を integrity に付与する(初回のみ正値の取得が必要。誤ハッシュは読込失敗を招くため別途対応)。
-  -->
+  <!-- Chart.js (統計画面で使用、SW でキャッシュ可能 / SRI 検証付き) -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"
+          integrity="sha384-NrKB+u6Ts6AtkIhwPixiKTzgSKNblyhlk0Sohlgar9UHUBzai/sgnNNWWd291xqt"
           crossorigin="anonymous"
           referrerpolicy="no-referrer"
           defer></script>

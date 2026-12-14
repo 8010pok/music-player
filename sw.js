@@ -7,7 +7,7 @@
  * バージョンを上げると古いキャッシュは破棄される。
  */
 
-const CACHE_VERSION = "v1.12.1";
+const CACHE_VERSION = "v1.13.0";
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const API_CACHE = `api-${CACHE_VERSION}`;
 const IMG_CACHE = `img-${CACHE_VERSION}`;
@@ -143,12 +143,6 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 0. Google Drive 音源ストリーミング中継（Range リクエスト・アクセストークン対応）
-  if (url.pathname.includes("/gdrive-stream/")) {
-    event.respondWith(handleDriveStream(req, url));
-    return;
-  }
-
   // 1. 外部オリジン（クロスオリジン）の通信ハンドリング
   if (url.origin !== self.location.origin) {
     // Last.fm API: Network-First（オンライン時は最新、通信失敗時のみフォールバック）
@@ -157,19 +151,21 @@ self.addEventListener("fetch", (event) => {
       return;
     }
 
-    // Last.fm 画像（アートワーク）: Cache-First
+    // Last.fm 画像（アートワーク）: Cache-First（厳密なホスト名一致・サブドメイン境界チェック）
     if (
-      url.hostname.endsWith("last.fm") ||
-      url.hostname.includes("lastfm.freetls.fastly.net") ||
-      url.hostname.includes("audioscrobbler")
+      url.hostname === "last.fm" ||
+      url.hostname.endsWith(".last.fm") ||
+      url.hostname === "lastfm.freetls.fastly.net" ||
+      url.hostname === "audioscrobbler.com" ||
+      url.hostname.endsWith(".audioscrobbler.com")
     ) {
       event.respondWith(cacheFirst(req, IMG_CACHE, 300));
       return;
     }
 
-    // CDN (Chart.js など事前キャッシュ対象)
-    if (url.hostname === "cdn.jsdelivr.net") {
-      event.respondWith(cacheFirst(req, STATIC_CACHE));
+    // CDN (ピン留め済み Chart.js のみ事前キャッシュ対象)
+    if (url.href === "https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js") {
+      event.respondWith(cacheFirst(req, STATIC_CACHE, 0, false));
       return;
     }
 
@@ -194,14 +190,25 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 5. 自サイト内の静的アセット: Cache-First
-  event.respondWith(cacheFirst(req, STATIC_CACHE));
+  // 5. 自サイト内の静的アセット: Cache-First（200 のみキャッシュ）
+  event.respondWith(cacheFirst(req, STATIC_CACHE, 0, false));
 });
 
-// 即時アクティベーション要求メッセージの処理
+// 即時アクティベーション / キャッシュ削除要求メッセージの処理
 self.addEventListener("message", (event) => {
-  if (event.data && event.data.type === "SKIP_WAITING") {
+  if (!event.data) return;
+  if (event.data.type === "SKIP_WAITING") {
     self.skipWaiting();
+  } else if (event.data.type === "CLEAR_API_CACHE") {
+    event.waitUntil(
+      caches.keys().then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k.startsWith("api-"))
+            .map((k) => caches.delete(k))
+        )
+      )
+    );
   }
 });
 
@@ -209,18 +216,16 @@ self.addEventListener("message", (event) => {
  * Cache-First 戦略
  * キャッシュにあれば即返し、なければネットワークから取得してキャッシュへ保存。
  *   maxEntries を渡すと保存後に件数上限で簡易 LRU 間引きする(IMG_CACHE 用)。
- *   STATIC_CACHE(プリキャッシュ済みアプリシェル)は maxEntries 省略=間引かない(アプリ本体の誤削除防止)。
+ *   allowOpaque=false の場合(STATIC_CACHE 等)は status === 200 のみ保存し、壊れた opaque 永続化を防止する。
  */
-async function cacheFirst(req, cacheName, maxEntries) {
+async function cacheFirst(req, cacheName, maxEntries, allowOpaque = true) {
   const cache = await caches.open(cacheName);
   const cached = await cache.match(req);
   if (cached) return cached;
   try {
     const res = await fetch(req);
-    // 成功レスポンスのみキャッシュ。opaque(CORSなしのクロスオリジン画像)はステータス不明だが、
-    //   オフライン時のアートワーク表示に必要なので保存する。壊れた opaque が固定化しないよう
-    //   maxEntries の LRU 間引きで上限を設ける(無制限永続を避ける)。
-    if (res && (res.status === 200 || res.type === "opaque")) {
+    const cacheable = res && (res.status === 200 || (allowOpaque && res.type === "opaque"));
+    if (cacheable) {
       await cache.put(req, res.clone());
       if (maxEntries) await trimCache(cache, maxEntries);
     }
@@ -271,31 +276,5 @@ async function trimCache(cache, maxEntries) {
       await cache.delete(keys[i]);
     }
   } catch {}
-}
-
-/**
- * Google Drive の alt=media を Range リクエスト対応でストリーミング中継
- */
-async function handleDriveStream(req, url) {
-  const match = url.pathname.match(/\/gdrive-stream\/([^/?#]+)/);
-  if (!match) return new Response("Not Found", { status: 404 });
-  const fileId = decodeURIComponent(match[1]);
-  const token = url.searchParams.get("token");
-  if (!token) return new Response("Unauthorized", { status: 401 });
-
-  const headers = new Headers();
-  headers.set("Authorization", `Bearer ${token}`);
-  const range = req.headers.get("range");
-  if (range) {
-    headers.set("Range", range);
-  }
-
-  const driveUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
-  try {
-    const res = await fetch(driveUrl, { headers });
-    return res;
-  } catch (err) {
-    return new Response("Streaming failed", { status: 502 });
-  }
 }
 

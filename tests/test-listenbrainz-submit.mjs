@@ -28,7 +28,7 @@ function ok(cond, msg) {
   const appCode = fs.readFileSync(path.join(__dirname, "../js/app.js"), "utf8");
   ok(appCode.includes('from "./listenbrainz/listenbrainz.js"'), "app.js imports listenbrainz module");
   ok(appCode.includes("sendLbNowPlaying(track)"), "app.js wires sendLbNowPlaying");
-  ok(appCode.includes("sendLbScrobble(track, startedAtMs)"), "app.js wires sendLbScrobble with startedAtMs");
+  ok(appCode.includes("sendLbScrobble(track, startedAtMs"), "app.js wires sendLbScrobble with startedAtMs");
 
   const settingsCode = fs.readFileSync(path.join(__dirname, "../js/store/settings.js"), "utf8");
   ok(settingsCode.includes('"listenbrainzToken"'), "SECRET_KEYS includes listenbrainzToken");

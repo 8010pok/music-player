@@ -78,7 +78,7 @@ export function isAllowedGoogleRedirect(locUrl) {
   return true;
 }
 
-const CLEAR_COOKIE_HEADER = "drive_stream_token=; Path=/api; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=Lax";
+const CLEAR_COOKIE_HEADER = "drive_stream_token=; Path=/api/drive-stream; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=Lax";
 
 const ALLOWED_EXT_MIME = {
   flac: "audio/flac",
@@ -129,14 +129,41 @@ export default async function handler(req) {
 
   // 2. CSRF / クロスサイトリクエスト防止
   const secFetchSite = req.headers.get("sec-fetch-site");
-  if (secFetchSite && secFetchSite === "cross-site") {
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
     return new Response(JSON.stringify({ error: "Forbidden: cross-site requests rejected" }), {
       status: 403,
       headers: {
         "Content-Type": "application/json",
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": "private, no-store",
       },
     });
+  }
+  const origin = req.headers.get("origin");
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host;
+      const reqHost = req.headers.get("host") || new URL(req.url).host;
+      if (originHost !== reqHost) {
+        return new Response(JSON.stringify({ error: "Forbidden: cross-origin requests rejected" }), {
+          status: 403,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+          },
+        });
+      }
+    } catch {
+      return new Response(JSON.stringify({ error: "Forbidden: invalid origin" }), {
+        status: 403,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
   }
 
   // 3. 認証Cookieの検証 (URLクエリからのトークン取得は禁止)
@@ -176,7 +203,17 @@ export default async function handler(req) {
 
   const clientRange = req.headers.get("range");
   if (clientRange) {
-    initialHeaders["Range"] = clientRange;
+    if (!/^bytes=\d*-\d*$/.test(clientRange.trim())) {
+      return new Response(JSON.stringify({ error: "Invalid Range header", code: "INVALID_RANGE" }), {
+        status: 400,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+    initialHeaders["Range"] = clientRange.trim();
   }
 
   try {
@@ -335,6 +372,7 @@ export default async function handler(req) {
     // 7. レスポンスヘッダーの正確な構築 (バッファリング禁止)
     const responseHeaders = new Headers();
     responseHeaders.set("Cache-Control", "private, no-store, no-transform");
+    responseHeaders.set("X-Content-Type-Options", "nosniff");
     responseHeaders.set("Accept-Ranges", "bytes");
     responseHeaders.set("Vary", "Range");
     responseHeaders.set("Content-Disposition", "inline");
@@ -376,9 +414,13 @@ export default async function handler(req) {
       // クライアント切断による正常な中断
       return new Response(null, { status: 499 });
     }
-    return new Response(JSON.stringify({ error: "Stream error", message: err.message }), {
+    return new Response(JSON.stringify({ error: "Stream error", code: "STREAM_ERROR" }), {
       status: 502,
-      headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+      },
     });
   }
 }

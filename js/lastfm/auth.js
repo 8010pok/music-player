@@ -19,7 +19,7 @@
  */
 
 import { callGet, callPost } from "./api.js";
-import { getSecret, setSecret, setPublic, clearSecret } from "../store/settings.js";
+import { getSecret, setSecret, setPublic } from "../store/settings.js";
 import { appState } from "../state.js";
 
 /**
@@ -122,12 +122,25 @@ export async function setReadOnlyKey({ apiKey, username }) {
 }
 
 /**
- * ログアウト（全消去）
+ * Last.fm ログアウト（Last.fm 認証情報のみ消去し、Google Drive / ListenBrainz トークンは保持）
  */
-export function signOut() {
-  clearSecret();
+export async function signOut() {
+  try {
+    await setSecret({ apiKey: "", apiSecret: "", sessionKey: "" });
+  } catch (e) {
+    console.warn("[lastfm/auth] signOut secret clear error", e);
+  }
   setPublic({ username: null, authMode: "anonymous" });
   appState.set({ authState: "anonymous", username: null });
+  // Service Worker の Last.fm API キャッシュ（api_key 付き URL を含む）も消去
+  try {
+    if (typeof navigator !== "undefined" && navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: "CLEAR_API_CACHE" });
+    } else if (typeof caches !== "undefined") {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((k) => k.startsWith("api-")).map((k) => caches.delete(k)));
+    }
+  } catch {}
 }
 
 /**

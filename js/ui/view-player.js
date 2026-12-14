@@ -672,11 +672,11 @@ export async function mount(root) {
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
         <div>
           <label style="font-size: 11px; font-weight: 600; display: block; margin-bottom: 2px;">曲名</label>
-          <input type="text" id="custom-lyrics-title" value="${escapeHtml(cur.title || "")}" style="width: 100%; box-sizing: border-box; padding: 6px 8px; font-size: 12px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg); color: var(--fg);" />
+          <input type="text" id="custom-lyrics-title" value="${escapeHtml(cur.title || "")}" style="width: 100%; box-sizing: border-box; padding: 6px 8px; font-size: 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg);" />
         </div>
         <div>
           <label style="font-size: 11px; font-weight: 600; display: block; margin-bottom: 2px;">アーティスト名</label>
-          <input type="text" id="custom-lyrics-artist" value="${escapeHtml(cur.artist || "")}" style="width: 100%; box-sizing: border-box; padding: 6px 8px; font-size: 12px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg); color: var(--fg);" />
+          <input type="text" id="custom-lyrics-artist" value="${escapeHtml(cur.artist || "")}" style="width: 100%; box-sizing: border-box; padding: 6px 8px; font-size: 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg);" />
         </div>
       </div>
 
@@ -693,7 +693,7 @@ export async function mount(root) {
       </div>
 
       <!-- 外部サービスリンク -->
-      <div style="border-top: 1px solid var(--border-color); padding-top: 10px; margin-top: 4px;">
+      <div style="border-top: 1px solid var(--border); padding-top: 10px; margin-top: 4px;">
         <div style="font-size: 11px; font-weight: 600; color: var(--fg-muted); margin-bottom: 6px;">
           外部サイトで探す (ワンタップで検索結果を開く):
         </div>
@@ -728,10 +728,10 @@ export async function mount(root) {
       const a = artistInput.value.trim() || cur.artist;
       const urls = getExternalLyricsUrls(t, a);
       extLinksWrap.innerHTML = `
-        <a href="${urls.petitLyrics}" target="_blank" rel="noopener" class="btn" style="font-size: 11px; padding: 5px 8px; text-decoration: none;">🌸 プチリリ</a>
-        <a href="${urls.utaNet}" target="_blank" rel="noopener" class="btn" style="font-size: 11px; padding: 5px 8px; text-decoration: none;">🎵 歌ネット</a>
-        <a href="${urls.utaTen}" target="_blank" rel="noopener" class="btn" style="font-size: 11px; padding: 5px 8px; text-decoration: none;">🎤 UtaTen</a>
-        <a href="${urls.google}" target="_blank" rel="noopener" class="btn" style="font-size: 11px; padding: 5px 8px; text-decoration: none;">🔍 Google</a>
+        <a href="${escapeAttr(urls.petitLyrics)}" target="_blank" rel="noopener noreferrer" class="btn" style="font-size: 11px; padding: 5px 8px; text-decoration: none;">🌸 プチリリ</a>
+        <a href="${escapeAttr(urls.utaNet)}" target="_blank" rel="noopener noreferrer" class="btn" style="font-size: 11px; padding: 5px 8px; text-decoration: none;">🎵 歌ネット</a>
+        <a href="${escapeAttr(urls.utaTen)}" target="_blank" rel="noopener noreferrer" class="btn" style="font-size: 11px; padding: 5px 8px; text-decoration: none;">🎤 UtaTen</a>
+        <a href="${escapeAttr(urls.google)}" target="_blank" rel="noopener noreferrer" class="btn" style="font-size: 11px; padding: 5px 8px; text-decoration: none;">🔍 Google</a>
       `;
     };
     updateExtLinks();
@@ -772,7 +772,7 @@ export async function mount(root) {
         for (const c of candidates) {
           const item = document.createElement("div");
           item.className = "btn";
-          item.style.cssText = "display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; border-radius: 8px; text-align: left; background: var(--bg-elev-1); cursor: pointer; border: 1px solid var(--border-color);";
+          item.style.cssText = "display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; border-radius: 8px; text-align: left; background: var(--bg-elev); cursor: pointer; border: 1px solid var(--border);";
           item.innerHTML = `
             <div style="min-width: 0; flex: 1; padding-right: 8px;">
               <div style="font-size: 12px; font-weight: 700; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
@@ -811,7 +811,7 @@ export async function mount(root) {
       } catch (err) {
         searchBtn.disabled = false;
         searchBtn.textContent = "🔍 歌詞を再検索";
-        listEl.innerHTML = `<div style="font-size: 12px; color: var(--err); padding: 10px; text-align: center;">検索に失敗しました: ${escapeHtml(err.message)}</div>`;
+        listEl.innerHTML = `<div style="font-size: 12px; color: var(--danger); padding: 10px; text-align: center;">検索に失敗しました: ${escapeHtml(err.message)}</div>`;
       }
     };
 
@@ -842,7 +842,7 @@ export async function mount(root) {
       <p style="font-size: 11px; color: var(--fg-muted); margin: 0 0 4px 0;">
         プチリリや歌ネット、Web サイト等からコピーした歌詞テキスト（またはタイムタグ付き LRC）を貼り付けてください。
       </p>
-      <textarea id="paste-lyrics-textarea" rows="12" placeholder="歌詞をここに貼り付け…\n\n[00:12.34]タイムタグ付きならカラオケ同期表示されます\nタグ無しのプレーン歌詞もそのまま表示できます" style="width: 100%; box-sizing: border-box; padding: 8px; font-size: 11px; line-height: 1.5; font-family: inherit; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg); color: var(--fg); resize: vertical;">${escapeHtml(initialText)}</textarea>
+      <textarea id="paste-lyrics-textarea" rows="12" placeholder="歌詞をここに貼り付け…\n\n[00:12.34]タイムタグ付きならカラオケ同期表示されます\nタグ無しのプレーン歌詞もそのまま表示できます" style="width: 100%; box-sizing: border-box; padding: 8px; font-size: 11px; line-height: 1.5; font-family: inherit; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); resize: vertical;">${escapeHtml(initialText)}</textarea>
     `;
 
     openModal({
@@ -898,19 +898,19 @@ export async function mount(root) {
         </div>
 
         ${urls ? `
-          <div style="border-top: 1px solid var(--border-color); padding-top: 12px; margin-top: 8px;">
+          <div style="border-top: 1px solid var(--border); padding-top: 12px; margin-top: 8px;">
             <div style="font-size: 11px; color: var(--fg-muted); margin-bottom: 8px;">外部の歌詞サービスで探す (ワンタップで開く):</div>
             <div style="display: flex; gap: 6px; justify-content: center; flex-wrap: wrap;">
-              <a href="${urls.petitLyrics}" target="_blank" rel="noopener" class="btn" style="font-size: 11px; padding: 4px 8px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
+              <a href="${escapeAttr(urls.petitLyrics)}" target="_blank" rel="noopener noreferrer" class="btn" style="font-size: 11px; padding: 4px 8px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
                 🌸 プチリリ
               </a>
-              <a href="${urls.utaNet}" target="_blank" rel="noopener" class="btn" style="font-size: 11px; padding: 4px 8px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
+              <a href="${escapeAttr(urls.utaNet)}" target="_blank" rel="noopener noreferrer" class="btn" style="font-size: 11px; padding: 4px 8px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
                 🎵 歌ネット
               </a>
-              <a href="${urls.utaTen}" target="_blank" rel="noopener" class="btn" style="font-size: 11px; padding: 4px 8px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
+              <a href="${escapeAttr(urls.utaTen)}" target="_blank" rel="noopener noreferrer" class="btn" style="font-size: 11px; padding: 4px 8px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
                 🎤 UtaTen
               </a>
-              <a href="${urls.google}" target="_blank" rel="noopener" class="btn" style="font-size: 11px; padding: 4px 8px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
+              <a href="${escapeAttr(urls.google)}" target="_blank" rel="noopener noreferrer" class="btn" style="font-size: 11px; padding: 4px 8px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
                 🔍 Google
               </a>
             </div>
@@ -1521,7 +1521,7 @@ function render() {
       <div class="player-meta">
         <div style="display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap;">
           <h2 class="player-title" id="player-title">—</h2>
-          <span class="player-key-badge" id="player-key-badge" style="display: none; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: rgba(0, 113, 227, 0.15); color: var(--accent); border: 1px solid rgba(0, 113, 227, 0.3); vertical-align: middle; cursor: pointer;"></span>
+          <span class="player-key-badge" id="player-key-badge" role="button" tabindex="0" aria-label="キー変更を調整" style="display: none; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent); vertical-align: middle; cursor: pointer;"></span>
         </div>
         <p class="player-artist" id="player-artist">—</p>
         <p class="player-album" id="player-album"></p>
@@ -1531,7 +1531,7 @@ function render() {
       </div>
 
       <div class="player-seek">
-        <input class="seek-bar" id="seek-bar" type="range" min="0" max="1000" value="0" />
+        <input class="seek-bar" id="seek-bar" type="range" min="0" max="1000" value="0" aria-label="再生位置" />
         <div class="seek-time"><span id="t-cur">0:00</span><span id="t-dur">0:00</span></div>
       </div>
 
@@ -1611,7 +1611,7 @@ function render() {
       <div class="playback-rate-wrap" id="rate-wrap">
         <div class="rate-row">
           <div class="rate-label">再生速度</div>
-          <input class="rate-slider" id="rate-slider" type="range" min="50" max="200" step="5" value="100" />
+          <input class="rate-slider" id="rate-slider" type="range" min="50" max="200" step="5" value="100" aria-label="再生速度" />
           <div class="rate-value" id="rate-value">1.00x</div>
         </div>
         <div class="rate-quick">
@@ -1635,7 +1635,7 @@ function render() {
         - 表示時は再生中ファイルの Blob を取り出して動的にパース (永続化なし)
       -->
       <div class="track-info-wrap" id="track-info-wrap">
-        <button class="btn-info-toggle" id="btn-info-toggle">ℹ 曲の情報 ▼</button>
+        <button class="btn-info-toggle" id="btn-info-toggle" aria-expanded="false" aria-controls="track-info-body">ℹ 曲の情報 ▼</button>
         <div class="track-info-body" id="track-info-body" hidden></div>
       </div>
 
@@ -1950,10 +1950,14 @@ function updateUI(refs, s) {
     return;
   }
 
-  if (t.memo) {
-    refs.title.innerHTML = `<span class="track-title-text">${escapeHtml(t.title || "(無題)")}</span><span class="track-memo-badge" title="${escapeHtml(t.memo)}">${escapeHtml(t.memo)}</span>`;
-  } else {
-    refs.title.innerHTML = `<span class="track-title-text">${escapeHtml(t.title || "(無題)")}</span>`;
+  const titleSig = `${t.id || ""}|${t.title || ""}|${t.memo || ""}`;
+  if (refs.title.dataset.lastTitleSig !== titleSig) {
+    refs.title.dataset.lastTitleSig = titleSig;
+    if (t.memo) {
+      refs.title.innerHTML = `<span class="track-title-text">${escapeHtml(t.title || "(無題)")}</span><span class="track-memo-badge" title="${escapeAttr(t.memo)}">${escapeHtml(t.memo)}</span>`;
+    } else {
+      refs.title.innerHTML = `<span class="track-title-text">${escapeHtml(t.title || "(無題)")}</span>`;
+    }
   }
 
   // ★ 新曲の Track データのみから値を決定（前曲の state をフォールバック値にしない）
@@ -2289,117 +2293,131 @@ export function openPlayerSoundModal(targetTrack) {
 
   const body = document.createElement("div");
   body.className = "player-sound-modal-body";
+  body.innerHTML = `
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border);">
+      <div style="width: 44px; height: 44px; border-radius: 6px; overflow: hidden; background: rgba(255,255,255,0.06); flex-shrink: 0;">
+        <img src="${escapeAttr(artUrl)}" alt="" style="width: 100%; height: 100%; object-fit: cover;" data-img-fallback="icon" />
+      </div>
+      <div style="flex: 1; min-width: 0;">
+        <div style="font-weight: 600; font-size: 13px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+          ${escapeHtml(currentTrack.title || "(無題)")}
+        </div>
+        <div style="font-size: 11px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+          ${escapeHtml(currentTrack.artist || "(不明アーティスト)")}
+        </div>
+      </div>
+    </div>
+
+    <!-- キーチェンジ セクション -->
+    <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 14px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+        <span style="font-weight: 600; font-size: 12px; color: var(--accent); display: flex; align-items: center; gap: 6px;">
+          <span>🎵 キーチェンジ (音程変更)</span>
+        </span>
+        <span id="sound-modal-key-pill" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 600;"></span>
+      </div>
+
+      <div style="display: flex; align-items: center; justify-content: center; gap: 14px; margin: 14px 0;">
+        <button type="button" class="btn" id="btn-sound-modal-key-down" aria-label="キーを半音下げる" style="width: 52px; height: 44px; font-size: 20px; font-weight: bold; border-radius: 8px;">♭</button>
+        <div style="min-width: 100px; text-align: center;">
+          <div id="sound-modal-key-short" style="font-size: 24px; font-weight: 700;"></div>
+          <div id="sound-modal-key-sub" style="font-size: 10px; color: var(--fg-muted); margin-top: 2px;"></div>
+        </div>
+        <button type="button" class="btn" id="btn-sound-modal-key-up" aria-label="キーを半音上げる" style="width: 52px; height: 44px; font-size: 20px; font-weight: bold; border-radius: 8px;">♯</button>
+      </div>
+
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px; gap: 8px; flex-wrap: wrap;">
+        <button type="button" class="btn" id="btn-sound-modal-key-reset" style="font-size: 11px; padding: 5px 12px; border-radius: 6px;">
+          ↺ 原曲キーに戻す (±0)
+        </button>
+        <div style="font-size: 10px; color: var(--fg-muted);">
+          ✓ この曲のキーとして自動固定保存
+        </div>
+      </div>
+    </div>
+
+    <!-- クイック操作ボタン -->
+    <div style="display: flex; flex-direction: column; gap: 8px;">
+      <button type="button" class="btn" id="btn-sound-modal-edit-meta" style="justify-content: flex-start; padding: 9px 12px; font-size: 12px; width: 100%; border-radius: 8px;">
+        ✏️ 曲のメタデータ編集…
+      </button>
+      <button type="button" class="btn" id="btn-sound-modal-normalize" style="justify-content: flex-start; padding: 9px 12px; font-size: 12px; width: 100%; border-radius: 8px;">
+        🔊 音量ノーマライズ調整…
+      </button>
+    </div>
+  `;
+
+  const keyPillEl = body.querySelector("#sound-modal-key-pill");
+  const keyShortEl = body.querySelector("#sound-modal-key-short");
+  const keySubEl = body.querySelector("#sound-modal-key-sub");
+  const keyResetBtn = body.querySelector("#btn-sound-modal-key-reset");
 
   const renderContent = () => {
-    body.innerHTML = `
-      <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border-color);">
-        <div style="width: 44px; height: 44px; border-radius: 6px; overflow: hidden; background: rgba(255,255,255,0.06); flex-shrink: 0;">
-          <img src="${escapeAttr(artUrl)}" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.src='./icons/icon-192.png'" />
-        </div>
-        <div style="flex: 1; min-width: 0;">
-          <div style="font-weight: 600; font-size: 13px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-            ${escapeHtml(currentTrack.title || "(無題)")}
-          </div>
-          <div style="font-size: 11px; color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-            ${escapeHtml(currentTrack.artist || "(不明アーティスト)")}
-          </div>
-        </div>
-      </div>
-
-      <!-- キーチェンジ セクション -->
-      <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 10px; padding: 14px; margin-bottom: 14px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-          <span style="font-weight: 600; font-size: 12px; color: var(--accent); display: flex; align-items: center; gap: 6px;">
-            <span>🎵 キーチェンジ (音程変更)</span>
-          </span>
-          <span style="font-size: 11px; padding: 2px 8px; border-radius: 10px; background: ${currentShift !== 0 ? "rgba(0, 113, 227, 0.2)" : "rgba(255,255,255,0.06)"}; color: ${currentShift !== 0 ? "var(--accent)" : "var(--fg-muted)"}; font-weight: 600;">
-            ${formatKeyLong(currentShift)}
-          </span>
-        </div>
-
-        <div style="display: flex; align-items: center; justify-content: center; gap: 14px; margin: 14px 0;">
-          <button type="button" class="btn" id="btn-sound-modal-key-down" style="width: 52px; height: 44px; font-size: 20px; font-weight: bold; border-radius: 8px;">♭</button>
-          <div style="min-width: 100px; text-align: center;">
-            <div style="font-size: 24px; font-weight: 700; color: ${currentShift !== 0 ? "var(--accent)" : "var(--fg)"};">
-              ${formatKeyShort(currentShift)}
-            </div>
-            <div style="font-size: 10px; color: var(--fg-muted); margin-top: 2px;">
-              ${currentShift === 0 ? "原曲キー (バイパス)" : (currentShift > 0 ? `+${currentShift} 半音` : `${currentShift} 半音`)}
-            </div>
-          </div>
-          <button type="button" class="btn" id="btn-sound-modal-key-up" style="width: 52px; height: 44px; font-size: 20px; font-weight: bold; border-radius: 8px;">♯</button>
-        </div>
-
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px; gap: 8px; flex-wrap: wrap;">
-          <button type="button" class="btn" id="btn-sound-modal-key-reset" style="font-size: 11px; padding: 5px 12px; border-radius: 6px;" ${currentShift === 0 ? "disabled" : ""}>
-            ↺ 原曲キーに戻す (±0)
-          </button>
-          <div style="font-size: 10px; color: var(--fg-muted);">
-            ✓ この曲のキーとして自動固定保存
-          </div>
-        </div>
-      </div>
-
-      <!-- クイック操作ボタン -->
-      <div style="display: flex; flex-direction: column; gap: 8px;">
-        <button type="button" class="btn" id="btn-sound-modal-edit-meta" style="justify-content: flex-start; padding: 9px 12px; font-size: 12px; width: 100%; border-radius: 8px;">
-          ✏️ 曲のメタデータ編集…
-        </button>
-        <button type="button" class="btn" id="btn-sound-modal-normalize" style="justify-content: flex-start; padding: 9px 12px; font-size: 12px; width: 100%; border-radius: 8px;">
-          🔊 音量ノーマライズ調整…
-        </button>
-      </div>
-    `;
-
-    body.querySelector("#btn-sound-modal-key-down")?.addEventListener("click", () => {
-      if (currentShift > -12) {
-        currentShift--;
-        setKeyShift(currentShift);
-        currentTrack.keyShift = currentShift;
-        const cur = appState.get().currentTrack;
-        if (cur && cur.id === currentTrack.id) cur.keyShift = currentShift;
-        updateTrack(currentTrack.id, { keyShift: currentShift }).catch(() => {});
-        renderContent();
-      }
-    });
-
-    body.querySelector("#btn-sound-modal-key-up")?.addEventListener("click", () => {
-      if (currentShift < 12) {
-        currentShift++;
-        setKeyShift(currentShift);
-        currentTrack.keyShift = currentShift;
-        const cur = appState.get().currentTrack;
-        if (cur && cur.id === currentTrack.id) cur.keyShift = currentShift;
-        updateTrack(currentTrack.id, { keyShift: currentShift }).catch(() => {});
-        renderContent();
-      }
-    });
-
-    body.querySelector("#btn-sound-modal-key-reset")?.addEventListener("click", () => {
-      currentShift = 0;
-      setKeyShift(0);
-      currentTrack.keyShift = 0;
-      const cur = appState.get().currentTrack;
-      if (cur && cur.id === currentTrack.id) cur.keyShift = 0;
-      updateTrack(currentTrack.id, { keyShift: 0 }).catch(() => {});
-      renderContent();
-      toast("原曲キーに戻しました", "ok");
-    });
-
-    body.querySelector("#btn-sound-modal-edit-meta")?.addEventListener("click", () => {
-      closeActiveModalSync();
-      editTrackMetadata(currentTrack, (updated) => {
-        if (updated) {
-          toast("メタデータを更新しました", "ok");
-        }
-      });
-    });
-
-    body.querySelector("#btn-sound-modal-normalize")?.addEventListener("click", () => {
-      closeActiveModalSync();
-      openNormalizeModal(currentTrack);
-    });
+    if (keyPillEl) {
+      keyPillEl.textContent = formatKeyLong(currentShift);
+      keyPillEl.style.background = currentShift !== 0 ? "var(--accent-soft)" : "rgba(255,255,255,0.06)";
+      keyPillEl.style.color = currentShift !== 0 ? "var(--accent)" : "var(--fg-muted)";
+    }
+    if (keyShortEl) {
+      keyShortEl.textContent = formatKeyShort(currentShift);
+      keyShortEl.style.color = currentShift !== 0 ? "var(--accent)" : "var(--fg)";
+    }
+    if (keySubEl) {
+      keySubEl.textContent = currentShift === 0 ? "原曲キー (バイパス)" : (currentShift > 0 ? `+${currentShift} 半音` : `${currentShift} 半音`);
+    }
+    if (keyResetBtn) {
+      keyResetBtn.disabled = currentShift === 0;
+    }
   };
+
+  body.querySelector("#btn-sound-modal-key-down")?.addEventListener("click", () => {
+    if (currentShift > -12) {
+      currentShift--;
+      setKeyShift(currentShift);
+      currentTrack.keyShift = currentShift;
+      const cur = appState.get().currentTrack;
+      if (cur && cur.id === currentTrack.id) cur.keyShift = currentShift;
+      updateTrack(currentTrack.id, { keyShift: currentShift }).catch(() => {});
+      renderContent();
+    }
+  });
+
+  body.querySelector("#btn-sound-modal-key-up")?.addEventListener("click", () => {
+    if (currentShift < 12) {
+      currentShift++;
+      setKeyShift(currentShift);
+      currentTrack.keyShift = currentShift;
+      const cur = appState.get().currentTrack;
+      if (cur && cur.id === currentTrack.id) cur.keyShift = currentShift;
+      updateTrack(currentTrack.id, { keyShift: currentShift }).catch(() => {});
+      renderContent();
+    }
+  });
+
+  keyResetBtn?.addEventListener("click", () => {
+    currentShift = 0;
+    setKeyShift(0);
+    currentTrack.keyShift = 0;
+    const cur = appState.get().currentTrack;
+    if (cur && cur.id === currentTrack.id) cur.keyShift = 0;
+    updateTrack(currentTrack.id, { keyShift: 0 }).catch(() => {});
+    renderContent();
+    toast("原曲キーに戻しました", "ok");
+  });
+
+  body.querySelector("#btn-sound-modal-edit-meta")?.addEventListener("click", () => {
+    closeActiveModalSync();
+    editTrackMetadata(currentTrack, (updated) => {
+      if (updated) {
+        toast("メタデータを更新しました", "ok");
+      }
+    });
+  });
+
+  body.querySelector("#btn-sound-modal-normalize")?.addEventListener("click", () => {
+    closeActiveModalSync();
+    openNormalizeModal(currentTrack);
+  });
 
   renderContent();
 

@@ -23,19 +23,28 @@ import { fetchDriveAudioBlob, getDriveToken, isDriveTrackId } from "../gdrive/dr
  * @param {Blob} blob
  * @returns {Promise<{ loudness: { peak: number, peakDb: number, rms: number, rmsDb: number }, audioBuffer: AudioBuffer }>}
  */
-export async function analyzeBlobLoudness(blob) {
-  if (!blob) throw new Error("音声データが見つかりませんでした");
+function createDecodeContext() {
+  const OfflineAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (OfflineAC) {
+    return { ctx: new OfflineAC(1, 1, 44100), isOffline: true };
+  }
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) throw new Error("Web Audio API がサポートされていません");
+  return { ctx: new AC(), isOffline: false };
+}
 
-  const audioCtx = new AC();
+export async function analyzeBlobLoudness(blob) {
+  if (!blob) throw new Error("音声データが見つかりませんでした");
+  const { ctx: audioCtx, isOffline } = createDecodeContext();
   try {
     const arrayBuffer = await blob.arrayBuffer();
     const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
     const loudness = analyzeAudioLoudness(audioBuffer);
     return { loudness, audioBuffer };
   } finally {
-    try { await audioCtx.close(); } catch (_) {}
+    if (!isOffline) {
+      try { await audioCtx.close(); } catch (_) {}
+    }
   }
 }
 
@@ -71,13 +80,14 @@ export async function processAudioNormalization(sourceBlobOrBuffer, {
   const effectiveTargetRmsDb = typeof targetRmsDb === "number" ? targetRmsDb : (typeof targetRms === "number" ? targetRms : -14.0);
   let audioBuffer = null;
   let audioCtx = null;
+  let isOfflineCtx = false;
 
   if (sourceBlobOrBuffer instanceof AudioBuffer) {
     audioBuffer = sourceBlobOrBuffer;
   } else if (sourceBlobOrBuffer instanceof Blob) {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) throw new Error("Web Audio API がサポートされていません");
-    audioCtx = new AC();
+    const dec = createDecodeContext();
+    audioCtx = dec.ctx;
+    isOfflineCtx = dec.isOffline;
     const ab = await sourceBlobOrBuffer.arrayBuffer();
     audioBuffer = await audioCtx.decodeAudioData(ab);
   } else {
@@ -102,11 +112,24 @@ export async function processAudioNormalization(sourceBlobOrBuffer, {
 
     if (onProgress) onProgress(45);
 
-    // 3. カバー画像バッファの準備
+    // 3. カバー画像バッファの準備（artworkBlob 優先、未保持時は artworkDataUrl から復元）
     let artworkBuffer = null;
+    let artworkMime = "image/jpeg";
     if (track.artworkBlob) {
       try {
         artworkBuffer = await track.artworkBlob.arrayBuffer();
+        if (track.artworkBlob.type) artworkMime = track.artworkBlob.type;
+      } catch (_) {}
+    } else if (typeof track.artworkDataUrl === "string" && track.artworkDataUrl.startsWith("data:image/")) {
+      try {
+        const m = track.artworkDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (m) {
+          artworkMime = m[1];
+          const bin = atob(m[2]);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          artworkBuffer = bytes.buffer;
+        }
       } catch (_) {}
     }
 
@@ -122,6 +145,7 @@ export async function processAudioNormalization(sourceBlobOrBuffer, {
         album: track.album || "",
         year: track.year || "",
         artworkBuffer,
+        artworkMime,
       },
       onProgress: (pct) => {
         if (onProgress) {
@@ -142,7 +166,7 @@ export async function processAudioNormalization(sourceBlobOrBuffer, {
       limited: gainResult.limited,
     };
   } finally {
-    if (audioCtx) {
+    if (audioCtx && !isOfflineCtx) {
       try { await audioCtx.close(); } catch (_) {}
     }
   }
@@ -318,10 +342,14 @@ export async function normalizeTrackAudio(track, {
     await updateTrack(track.id, patch);
     const updatedTrack = { ...track, ...patch };
 
-    // 再生中の曲なら appState も更新
+    // 再生中の曲なら appState と実効音量を即時更新
     const cur = appState.get().currentTrack;
     if (cur && cur.id === track.id) {
       appState.set({ currentTrack: updatedTrack });
+      try {
+        const { applyTrackVolume } = await import("../player/audio-engine.js");
+        applyTrackVolume(undefined, updatedTrack);
+      } catch (_) {}
     }
 
     if (onProgress) onProgress({ percent: 100, statusText: "完了（非破壊・音質無劣化）！" });

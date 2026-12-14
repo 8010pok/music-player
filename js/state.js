@@ -127,6 +127,7 @@ class AppState extends EventTarget {
  * - iPadOS は MacIntel + touch で判定（Safari の偽装に対応）
  */
 function detectIOS() {
+  if (typeof navigator === "undefined") return false;
   const ua = navigator.userAgent || "";
   if (/iPad|iPhone|iPod/.test(ua)) return true;
   // iPadOS Safari は MacIntel と名乗る

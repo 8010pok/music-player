@@ -191,35 +191,50 @@ export function start(root, fallback = "player") {
     });
   }
 
-  // スクロール位置の自動追従保存（スクロール中のストレージ同期書き込みを排除し、600ms デバウンスまたは画面離脱時のみ保存）
+  const readScrollTop = () => {
+    if (root && root.scrollTop > 0) return root.scrollTop;
+    if (typeof window !== "undefined") return window.scrollY || document.documentElement?.scrollTop || 0;
+    return 0;
+  };
+  const writeScrollTop = (y) => {
+    const pos = Math.max(0, Number(y) || 0);
+    if (root) root.scrollTop = pos;
+    if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+      try { window.scrollTo(0, pos); } catch {}
+    }
+  };
+
+  // スクロール位置の自動追従保存（window と root 両対応・600ms デバウンス）
   let scrollSaveTimer = null;
-  if (root) {
-    root.addEventListener("scroll", () => {
+  const onScrollUpdate = () => {
+    const curY = readScrollTop();
+    if (currentRoute && currentRoute !== "welcome") {
+      const cur = getCurrentStackEntry();
+      if (cur) {
+        cur.scrollTop = curY;
+      }
+    }
+    clearTimeout(scrollSaveTimer);
+    scrollSaveTimer = setTimeout(() => {
+      const savedY = readScrollTop();
       if (currentRoute && currentRoute !== "welcome") {
         const cur = getCurrentStackEntry();
         if (cur) {
-          cur.scrollTop = root.scrollTop || 0;
+          cur.scrollTop = savedY;
+          persistNavStack();
         }
+        saveLastView({
+          hash: location.hash || `#/${currentRoute}`,
+          name: currentRoute,
+          query: currentQuery || "",
+          scrollTop: savedY,
+          state: cur?.state || {},
+        });
       }
-      clearTimeout(scrollSaveTimer);
-      scrollSaveTimer = setTimeout(() => {
-        if (currentRoute && currentRoute !== "welcome") {
-          const cur = getCurrentStackEntry();
-          if (cur) {
-            cur.scrollTop = root.scrollTop || 0;
-            persistNavStack();
-          }
-          saveLastView({
-            hash: location.hash || `#/${currentRoute}`,
-            name: currentRoute,
-            query: currentQuery || "",
-            scrollTop: root.scrollTop || 0,
-            state: cur?.state || {},
-          });
-        }
-      }, 600);
-    }, { passive: true });
-  }
+    }, 600);
+  };
+  if (root) root.addEventListener("scroll", onScrollUpdate, { passive: true });
+  if (typeof window !== "undefined") window.addEventListener("scroll", onScrollUpdate, { passive: true });
 
   const handle = async () => {
     const hash = location.hash || "";
@@ -262,8 +277,9 @@ function syncNavStackOnTransition(name, query, params, hash) {
   }
 
   if (_pendingNavAction?.type === "replace") {
-    const prevState = navStack.length > 0 ? (navStack[navStack.length - 1].state || {}) : {};
-    const st = { view: name, ...(params || {}), ...prevState, ...(_pendingNavAction.state || {}) };
+    const prevEntry = navStack.length > 0 ? navStack[navStack.length - 1] : null;
+    const prevState = (prevEntry && prevEntry.name === name) ? (prevEntry.state || {}) : {};
+    const st = { ...prevState, view: name, ...(params || {}), ...(_pendingNavAction.state || {}) };
     const entry = {
       name,
       query,
@@ -302,8 +318,11 @@ function syncNavStackOnTransition(name, query, params, hash) {
     }
     // 離脱元画面のスクロール位置を現在のスタック先頭に記録してから 1 段 push する
     // （途中の artist / album / playlist / library(search) は一切削除せず、過去の古い player 重複のみ除去して肥大化を防ぐ）
-    if (navStack.length > 0 && _activeRoot) {
-      navStack[navStack.length - 1].scrollTop = _activeRoot.scrollTop || 0;
+    if (navStack.length > 0) {
+      const y = (_activeRoot && _activeRoot.scrollTop > 0)
+        ? _activeRoot.scrollTop
+        : (typeof window !== "undefined" ? (window.scrollY || 0) : 0);
+      navStack[navStack.length - 1].scrollTop = y;
     }
     if (name === "player") {
       navStack = navStack.filter((e) => e.name !== "player");
@@ -329,16 +348,19 @@ function syncNavStackOnTransition(name, query, params, hash) {
       return;
     }
 
-    // 2. ブラウザ/OSの「戻る」操作による遷移（1回の操作につき直前の1段だけ戻る）
+    // 2. ブラウザ/OSの「戻る」操作による遷移（完全一致ハッシュ時のみ 1 段戻る）
     if (
       navStack.length >= 2 &&
-      (navStack[navStack.length - 2].hash === hash || navStack[navStack.length - 2].name === name)
+      navStack[navStack.length - 2].hash === hash
     ) {
       navStack.pop();
     } else {
       // 3. 初期表示または直接ハッシュ変更による新規遷移
-      if (navStack.length > 0 && _activeRoot) {
-        navStack[navStack.length - 1].scrollTop = _activeRoot.scrollTop || 0;
+      if (navStack.length > 0) {
+        const y = (_activeRoot && _activeRoot.scrollTop > 0)
+          ? _activeRoot.scrollTop
+          : (typeof window !== "undefined" ? (window.scrollY || 0) : 0);
+        navStack[navStack.length - 1].scrollTop = y;
       }
       if (name === "player") {
         navStack = navStack.filter((e) => e.name !== "player");
@@ -413,29 +435,27 @@ async function navigate(name, query, root, fallback) {
       // currentRoute/currentQuery は採番直後に確定済み（上記）。ここでは表示のみ確定。
       updateNavActive(name);
 
-      // 保存されていたスクロール位置をスタックまたは LastView から高精度復元
-      let restoredScroll = false;
+      // 保存されていたスクロール位置をスタックまたは LastView から高精度復元（root / window 両対応）
+      const applyScrollPos = (y) => {
+        const pos = Math.max(0, Number(y) || 0);
+        root.scrollTop = pos;
+        if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+          try { window.scrollTo(0, pos); } catch {}
+        }
+      };
       const curStack = getCurrentStackEntry();
       const last = getLastView();
       const targetScroll = (curStack && typeof curStack.scrollTop === "number" && curStack.scrollTop > 0)
         ? curStack.scrollTop
-        : (last && (last.hash === location.hash || (last.name === name && last.query === query)) ? last.scrollTop : 0);
+        : (last && (last.hash === location.hash || (last.name === name && last.query === query)) ? (last.scrollTop || 0) : 0);
 
-      if (last && (last.hash === location.hash || (last.name === name && last.query === query))) {
-        if (typeof last.scrollTop === "number" && last.scrollTop > 0) {
-          root.scrollTop = last.scrollTop;
-          restoredScroll = true;
-        }
-      }
       if (typeof targetScroll === "number" && targetScroll > 0) {
-        root.scrollTop = targetScroll;
-        restoredScroll = true;
+        applyScrollPos(targetScroll);
         // DOM の非同期レンダリング完了を待って確実にスクロール位置を復元
-        setTimeout(() => { if (myNav === navSeq) root.scrollTop = targetScroll; }, 50);
-        setTimeout(() => { if (myNav === navSeq) root.scrollTop = targetScroll; }, 180);
-      }
-      if (!restoredScroll) {
-        root.scrollTop = 0;
+        setTimeout(() => { if (myNav === navSeq) applyScrollPos(targetScroll); }, 50);
+        setTimeout(() => { if (myNav === navSeq) applyScrollPos(targetScroll); }, 180);
+      } else {
+        applyScrollPos(0);
       }
 
       // 現在画面の状態を保存（welcome画面以外）
@@ -444,7 +464,7 @@ async function navigate(name, query, root, fallback) {
           hash: location.hash,
           name,
           query,
-          scrollTop: root.scrollTop,
+          scrollTop: targetScroll || 0,
           state: curStack?.state || {},
         });
       }
@@ -462,17 +482,33 @@ async function navigate(name, query, root, fallback) {
 
   // ブラウザの View Transition API (Safari 18+, Chrome, Edge) を優先利用して極めて滑らかに切替
   if (typeof document !== "undefined" && typeof document.startViewTransition === "function") {
-    document.startViewTransition(() => performTransition());
+    try {
+      const vt = document.startViewTransition(() => performTransition());
+      if (vt?.ready && typeof vt.ready.catch === "function") vt.ready.catch(() => {});
+      if (vt?.finished && typeof vt.finished.catch === "function") vt.finished.catch(() => {});
+      if (vt?.updateCallbackDone) await vt.updateCallbackDone.catch(() => {});
+    } catch {
+      await performTransition();
+    }
   } else {
     await performTransition();
   }
 }
 
 function updateNavActive(name) {
+  const effectiveRoute =
+    (name === "album" || name === "artist" || name === "albums") ? "library" :
+    (name === "playlist" || name === "playlist-add") ? "playlists" :
+    name;
   document.querySelectorAll(".nav-item").forEach((el) => {
     const route = el.dataset.route;
-    const active = route === name || (name === "album" && route === "albums");
+    const active = route === effectiveRoute;
     el.classList.toggle("is-active", active);
+    if (active) {
+      el.setAttribute("aria-current", "page");
+    } else {
+      el.removeAttribute("aria-current");
+    }
   });
   // body に現在ルートを保持 (CSS で画面ごとの余白調整等に利用)
   document.body.dataset.route = name;

@@ -11,7 +11,7 @@
  */
 
 import { getPublic } from "./settings.js";
-import { recordTombstone, clearTombstones } from "./tombstone.js";
+import { recordTombstone, recordTombstonesBatch, clearTombstones } from "./tombstone.js";
 
 const DB_NAME = "music-player-library";
 const DB_VERSION = 1;
@@ -148,6 +148,10 @@ function withWriteRetry(run) {
         return await run();
       } catch (err) {
         lastErr = err;
+        // QuotaExceededError / DataCloneError は再試行しても解決しないため即失敗させる
+        if (err && (err.name === "QuotaExceededError" || err.name === "DataCloneError")) {
+          throw err;
+        }
         if (attempt < MAX_ATTEMPTS) {
           // ★ 再試行前にキャッシュ接続を破棄し、次の openDb() に新しい接続を張り直させる。
           _dbPromise = null;
@@ -214,7 +218,7 @@ function ensureTrackMetadataInBackground(id, blob, extraPatch = null) {
         track.album.toLowerCase() === "true" ||
         track.album.toLowerCase() === "false" ||
         isPlaceholderArtist(track.album);
-      const needsParse = missingDuration || missingArt || !track.userEdited || isPlaceholderArtistVal || isPlaceholderAlbum;
+      const needsParse = missingDuration || missingArt || isPlaceholderArtistVal || isPlaceholderAlbum || (!track.userEdited && !track._metaParsed);
 
       const patch = extraPatch ? { ...extraPatch } : {};
       if (needsParse) {
@@ -231,24 +235,25 @@ function ensureTrackMetadataInBackground(id, blob, extraPatch = null) {
           if (parsed && parsed.artist && !isPlaceholderArtist(parsed.artist) && !isNumeric(parsed.artist)) {
             validArtist = parsed.artist;
             if (!track.userEdited && parsed.title && (!meta.title || meta.title === "(無題)")) {
-              patch.title = parsed.title;
+              if (parsed.title !== track.title) patch.title = parsed.title;
             }
           }
         }
         const validAlbum = meta.album && meta.album !== "Google Drive" && !isPlaceholderArtist(meta.album) ? meta.album : null;
 
         if (!track.userEdited) {
-          if (meta.title && meta.title !== "(無題)") patch.title = meta.title;
-          if (validArtist) patch.artist = validArtist;
-          if (validAlbum) patch.album = validAlbum;
-          if (meta.albumArtist) patch.albumArtist = meta.albumArtist;
-          if (meta.trackNo) patch.trackNo = meta.trackNo;
-          if (meta.discNo) patch.discNo = meta.discNo;
-          if (meta.year) patch.year = meta.year;
-          if (meta.genre) patch.genre = meta.genre;
+          if (meta.title && meta.title !== "(無題)" && meta.title !== track.title) patch.title = meta.title;
+          if (validArtist && validArtist !== track.artist) patch.artist = validArtist;
+          if (validAlbum && validAlbum !== track.album) patch.album = validAlbum;
+          if (meta.albumArtist && meta.albumArtist !== track.albumArtist) patch.albumArtist = meta.albumArtist;
+          if (meta.trackNo && meta.trackNo !== track.trackNo) patch.trackNo = meta.trackNo;
+          if (meta.discNo && meta.discNo !== track.discNo) patch.discNo = meta.discNo;
+          if (meta.year && meta.year !== track.year) patch.year = meta.year;
+          if (meta.genre && meta.genre !== track.genre) patch.genre = meta.genre;
+          if (!track._metaParsed) patch._metaParsed = true;
         } else {
-          if (isPlaceholderArtistVal && validArtist) patch.artist = validArtist;
-          if (isPlaceholderAlbum && validAlbum) patch.album = validAlbum;
+          if (isPlaceholderArtistVal && validArtist && validArtist !== track.artist) patch.artist = validArtist;
+          if (isPlaceholderAlbum && validAlbum && validAlbum !== track.album) patch.album = validAlbum;
         }
 
         // アートワークは userEdited (他端末からの同期後など) であっても未保持なら音源から補完する
@@ -293,9 +298,6 @@ function ensureTrackMetadataInBackground(id, blob, extraPatch = null) {
  */
 export function putTrack(track, blob) {
   const cleanTrack = sanitizeRecordForIdb(track);
-  if (cleanTrack && cleanTrack.id && blob) {
-    putMemoryBlob(cleanTrack.id, blob);
-  }
   return withWriteRetry(async () => {
     const db = await openDb();
     const tx = db.transaction(["tracks", "blobs"], "readwrite");
@@ -305,6 +307,9 @@ export function putTrack(track, blob) {
     }
     return new Promise((resolve, reject) => {
       tx.oncomplete = () => {
+        if (cleanTrack && cleanTrack.id && blob) {
+          putMemoryBlob(cleanTrack.id, blob);
+        }
         if (cleanTrack) notifyTrackUpdated(cleanTrack, cleanTrack);
         notifyLibraryMutated("track:put", cleanTrack);
         resolve();
@@ -645,13 +650,15 @@ export async function getBlob(id, { signal = null } = {}) {
  */
 export async function saveBlob(id, blob) {
   if (!id || !blob) return;
-  putMemoryBlob(id, blob);
   await withWriteRetry(async () => {
     const wdb = await openDb();
     const tx = wdb.transaction("blobs", "readwrite");
     tx.objectStore("blobs").put({ id, blob });
     return new Promise((res, rej) => {
-      tx.oncomplete = () => res();
+      tx.oncomplete = () => {
+        putMemoryBlob(id, blob);
+        res();
+      };
       tx.onerror = () => rej(tx.error);
       tx.onabort = () => rej(tx.error);
     });
@@ -804,8 +811,10 @@ export function updateTrack(id, patch) {
     };
     req.onerror = () => reject(req.error);
     tx.oncomplete = () => {
-      if (updated) notifyTrackUpdated(updated, patch);
-      notifyLibraryMutated("track:update", { id, patch });
+      if (updated) {
+        notifyTrackUpdated(updated, patch);
+        notifyLibraryMutated("track:update", { id, patch });
+      }
       resolve(updated);
     };
     tx.onerror  = () => reject(tx.error || new Error("IndexedDB library write failed/aborted"));
@@ -963,16 +972,14 @@ export function deleteTrack(id) {
  */
 export function bulkDeleteTracks(ids) {
   if (!Array.isArray(ids) || ids.length === 0) return Promise.resolve({ ok: true, tombstoneSaved: true });
-  let allTombstonesSaved = true;
-  for (const id of ids) {
-    if (id) {
-      _memoryBlobCache.delete(id);
-      const tombRes = recordTombstone(id, "track");
-      if (tombRes && !tombRes.ok) {
-        allTombstonesSaved = false;
-        console.warn(`[library-db] ⚠️ 曲 ${id} の一括削除 Tombstone 記録に失敗:`, tombRes.error);
-      }
-    }
+  const validIds = ids.filter(Boolean);
+  for (const id of validIds) {
+    _memoryBlobCache.delete(id);
+  }
+  const tombRes = recordTombstonesBatch(validIds, "track");
+  const allTombstonesSaved = Boolean(tombRes && tombRes.ok);
+  if (!allTombstonesSaved) {
+    console.warn("[library-db] ⚠️ 一括削除 Tombstone 記録に失敗:", tombRes?.error);
   }
   return withWriteRetry(async () => {
     const db = await openDb();
@@ -1074,7 +1081,7 @@ export function updatePlaylist(id, patch) {
     };
     req.onerror = () => reject(req.error);
     tx.oncomplete = () => {
-      notifyLibraryMutated("playlist:update", { id, patch });
+      if (result) notifyLibraryMutated("playlist:update", { id, patch });
       resolve(result);
     };
     tx.onerror  = () => reject(tx.error || new Error("IndexedDB library write failed/aborted"));
@@ -1110,7 +1117,7 @@ export function addTracksToPlaylist(id, trackIdsToAdd) {
     };
     req.onerror = () => reject(req.error);
     tx.oncomplete = () => {
-      notifyLibraryMutated("playlist:addTracks", { id, trackIdsToAdd });
+      if (result) notifyLibraryMutated("playlist:addTracks", { id, trackIdsToAdd });
       resolve(result);
     };
     tx.onerror  = () => reject(tx.error || new Error("IndexedDB library write failed/aborted"));
@@ -1139,7 +1146,7 @@ export function removeTracksFromPlaylist(id, trackIdsToRemove) {
     };
     req.onerror = () => reject(req.error);
     tx.oncomplete = () => {
-      notifyLibraryMutated("playlist:removeTracks", { id, trackIdsToRemove });
+      if (result) notifyLibraryMutated("playlist:removeTracks", { id, trackIdsToRemove });
       resolve(result);
     };
     tx.onerror  = () => reject(tx.error || new Error("IndexedDB library write failed/aborted"));

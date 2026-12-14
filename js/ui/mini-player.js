@@ -45,6 +45,16 @@ export function initMiniPlayer() {
     });
   }
 
+  // キーボード操作でも再生画面へ遷移可能にする
+  root.tabIndex = 0;
+  root.addEventListener("keydown", (e) => {
+    if (e.target !== root) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      go("player");
+    }
+  });
+
   // クリックで再生画面へ（操作ボタン以外）
   root.addEventListener("click", (e) => {
     const t = e.target;
@@ -57,6 +67,10 @@ export function initMiniPlayer() {
   prevBtn.addEventListener("click", (e) => { e.stopPropagation(); playPrev(); });
   nextBtn.addEventListener("click", (e) => { e.stopPropagation(); playNext(); });
 
+  let lastTitleSig = "";
+  let lastSubSig = "";
+  let lastPlayStateSig = "";
+
   // 現在のルートと再生状態を追跡 (再生画面では同じ情報が大きく見えるのでミニプレイヤー非表示にする)
   const updateVisibility = () => {
     const s = appState.get();
@@ -68,10 +82,15 @@ export function initMiniPlayer() {
       return;
     }
     root.hidden = false;
-    if (track.memo) {
-      titleEl.innerHTML = `<span class="track-title-text">${escapeHtml(track.title || "(無題)")}</span><span class="track-memo-badge" title="${escapeHtml(track.memo)}">${escapeHtml(track.memo)}</span>`;
-    } else {
-      titleEl.innerHTML = `<span class="track-title-text">${escapeHtml(track.title || "(無題)")}</span>`;
+
+    const titleSig = `${track.id || ""}|${track.title || ""}|${track.memo || ""}`;
+    if (titleSig !== lastTitleSig) {
+      lastTitleSig = titleSig;
+      if (track.memo) {
+        titleEl.innerHTML = `<span class="track-title-text">${escapeHtml(track.title || "(無題)")}</span><span class="track-memo-badge" title="${escapeHtml(track.memo)}">${escapeHtml(track.memo)}</span>`;
+      } else {
+        titleEl.innerHTML = `<span class="track-title-text">${escapeHtml(track.title || "(無題)")}</span>`;
+      }
     }
 
     const isPlaceholderArtist = !track.artist
@@ -87,14 +106,23 @@ export function initMiniPlayer() {
     const subText = [displayArtist, displayAlbum].filter(Boolean).join(" — ");
 
     const isLoading = !!(s.loadingTrackId && (!track || s.loadingTrackId === track.id));
-    playBtn.classList.toggle("is-loading", isLoading);
-    if (isLoading) {
-      artistEl.innerHTML = `<span class="track-spinner"></span> ${escapeHtml(subText)}`;
-    } else {
-      artistEl.textContent = subText;
+    const subSig = `${isLoading ? 1 : 0}|${subText}`;
+    if (subSig !== lastSubSig) {
+      lastSubSig = subSig;
+      if (isLoading) {
+        artistEl.innerHTML = `<span class="track-spinner"></span> ${escapeHtml(subText)}`;
+      } else {
+        artistEl.textContent = subText;
+      }
     }
-    playBtn.classList.toggle("is-playing", !!s.isPlaying && !isLoading);
-    playBtn.setAttribute("aria-label", isLoading ? "読み込み中" : s.isPlaying ? "一時停止" : "再生");
+
+    const playStateSig = `${isLoading ? 1 : 0}|${s.isPlaying ? 1 : 0}`;
+    if (playStateSig !== lastPlayStateSig) {
+      lastPlayStateSig = playStateSig;
+      playBtn.classList.toggle("is-loading", isLoading);
+      playBtn.classList.toggle("is-playing", !!s.isPlaying && !isLoading);
+      playBtn.setAttribute("aria-label", isLoading ? "読み込み中" : s.isPlaying ? "一時停止" : "再生");
+    }
 
     const dur = s.duration || track.duration || 0;
     const cur = s.currentTime || 0;

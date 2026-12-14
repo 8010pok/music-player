@@ -115,6 +115,8 @@ const SAVETUBE_HEALTHY_CDNS = [
   "cdn403.savetube.vip",
 ];
 
+const SAVETUBE_CDN_RE = /^[a-z0-9-]+\.savetube\.vip$/i;
+
 async function getSavetubeCdnCandidates() {
   const cdns = [...SAVETUBE_HEALTHY_CDNS];
   try {
@@ -124,7 +126,7 @@ async function getSavetubeCdnCandidates() {
     clearTimeout(t);
     if (cdnRes.ok) {
       const { cdn } = await cdnRes.json();
-      if (cdn && !cdns.includes(cdn)) {
+      if (typeof cdn === "string" && SAVETUBE_CDN_RE.test(cdn) && !cdns.includes(cdn)) {
         cdns.unshift(cdn);
       }
     }
@@ -442,7 +444,7 @@ export async function downloadAudioStream(audioUrl, totalBytes = 0, onProgress =
       if (r.ok || r.status === 206) return r;
     } catch (_) {}
 
-    // 2. 直接 audioUrl
+    // 2. 直接 audioUrl（第三者の公開 CORS プロキシは改ざん・情報漏洩リスクがあるため使用しない）
     if (resolvedUrl !== audioUrl) {
       try {
         const r = await fetch(audioUrl, { headers });
@@ -450,19 +452,7 @@ export async function downloadAudioStream(audioUrl, totalBytes = 0, onProgress =
       } catch (_) {}
     }
 
-    // 3. 公開 CORS プロキシ
-    const proxies = [
-      `https://corsproxy.io/?url=${encodeURIComponent(audioUrl)}`,
-      `https://api.allorigins.win/raw?url=${encodeURIComponent(audioUrl)}`,
-    ];
-    for (const p of proxies) {
-      try {
-        const r = await fetch(p, { headers });
-        if (r.ok || r.status === 206) return r;
-      } catch (_) {}
-    }
-
-    throw new Error("音声データのダウンロードに失敗しました (全プロキシ接続失敗)");
+    throw new Error("音声データのダウンロードに失敗しました (直接取得および自前プロキシ失敗)");
   }
 
   // 1. totalBytes が既知の場合は Range リクエストで分割取得を試行

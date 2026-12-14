@@ -132,27 +132,71 @@ export function trackIdFromDriveFileId(fileId) {
 let _refreshingPromise = null;
 
 function getLocalStorageToken() {
-  if (typeof localStorage === "undefined") return null;
-  try {
-    const token = localStorage.getItem("gdrive_access_token");
-    const expiry = parseInt(localStorage.getItem("gdrive_token_expiry") || "0", 10);
-    return { token, expiry };
-  } catch {
-    return null;
+  // ★ セキュリティ: 平文トークンの localStorage 読込を廃止（既存の残骸があれば削除）
+  if (typeof localStorage !== "undefined") {
+    try { localStorage.removeItem("gdrive_access_token"); } catch {}
   }
+  return null;
 }
 
-function setLocalStorageToken(token, expiry) {
+function setLocalStorageToken(_token, expiry) {
+  // ★ セキュリティ: アクセストークンは暗号化ストレージ (music-player.secret) のみに保存し、
+  //    localStorage への平文書き出しは行わない。旧バージョンの残骸キーは常に除去する。
   if (typeof localStorage === "undefined") return;
   try {
-    if (token) {
-      localStorage.setItem("gdrive_access_token", token);
+    localStorage.removeItem("gdrive_access_token");
+    if (expiry) {
       localStorage.setItem("gdrive_token_expiry", String(expiry));
     } else {
-      localStorage.removeItem("gdrive_access_token");
       localStorage.removeItem("gdrive_token_expiry");
     }
   } catch {}
+}
+
+const OAUTH_STATE_KEY = "music-player:gdrive-oauth-state";
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+
+export function createDriveOAuthState() {
+  let nonce = "";
+  try {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    nonce = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    nonce = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}_${Math.random().toString(36).slice(2)}`;
+  }
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem(OAUTH_STATE_KEY, JSON.stringify({ nonce, at: Date.now() }));
+    }
+  } catch {}
+  return nonce;
+}
+
+export function verifyAndConsumeDriveOAuthState(returnedState) {
+  if (!returnedState || typeof returnedState !== "string") return false;
+  if (typeof sessionStorage === "undefined") return false;
+  try {
+    const raw = sessionStorage.getItem(OAUTH_STATE_KEY);
+    sessionStorage.removeItem(OAUTH_STATE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.nonce !== "string" || typeof parsed.at !== "number") return false;
+    if (Date.now() - parsed.at > OAUTH_STATE_TTL_MS) return false;
+    return parsed.nonce === returnedState;
+  } catch {
+    return false;
+  }
+}
+
+function escapeDriveQueryLiteral(str) {
+  return String(str || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+function assertValidDriveFolderId(id) {
+  const s = String(id || "").trim();
+  if (s === "root" || /^[a-zA-Z0-9_-]{5,120}$/.test(s)) return s;
+  throw new Error("不正な Google Drive フォルダ ID です");
 }
 
 /**
@@ -760,10 +804,11 @@ export async function listDriveItems({ folderId = "root", query = "", pageToken 
 
   let q = "trashed = false";
   if (query.trim()) {
-    const clean = query.trim().replace(/['\\]/g, "");
+    const clean = escapeDriveQueryLiteral(query.trim());
     q += ` and name contains '${clean}' and (mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
   } else {
-    q += ` and '${folderId}' in parents and (mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
+    const safeFolderId = assertValidDriveFolderId(folderId);
+    q += ` and '${safeFolderId}' in parents and (mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
   }
 
   let url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=${pageSize}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)&orderBy=folder,name`;
@@ -861,9 +906,9 @@ export function isSupportedDriveAudioFile(file) {
 export function sanitizeDriveSafeError(err, { folderName = "", folderId = "", stage = "request", pageToken = null } = {}) {
   const rawMsg = err && err.message ? String(err.message) : "Unknown error";
   let safeMsg = rawMsg
-    .replace(/ya29\.[a-zA-Z0-9_\-]+/g, "[REDACTED_TOKEN]")
-    .replace(/Bearer\s+[a-zA-Z0-9_\-]+/gi, "Bearer [REDACTED]")
-    .replace(/access_token=[a-zA-Z0-9_\-]+/gi, "access_token=[REDACTED]");
+    .replace(/ya29\.[^\s"'&]+/g, "[REDACTED_TOKEN]")
+    .replace(/Bearer\s+[^\s"'&]+/gi, "Bearer [REDACTED]")
+    .replace(/access_token=[^\s"'&]+/gi, "access_token=[REDACTED]");
 
   const status = (err && typeof err.status === "number") ? err.status : (err && err.code ? Number(err.code) : null);
   let errorCode = err && err.errorCode ? err.errorCode : (status ? `HTTP_${status}` : "NETWORK_ERROR");
@@ -959,7 +1004,8 @@ export async function fetchFolderAudioFilesRecursive(
         break;
       }
 
-      const q = `trashed = false and '${curFolderId}' in parents and (mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
+      const safeCurFolderId = assertValidDriveFolderId(curFolderId);
+      const q = `trashed = false and '${safeCurFolderId}' in parents and (mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
       let url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=100&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,shortcutDetails)&orderBy=folder,name`;
       if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
 
@@ -1219,21 +1265,12 @@ export async function fetchDriveAudioBlob(fileId, { onProgress, maxRetries = 3, 
       const token = await getDriveToken();
       if (!token) throw new Error("Google Drive に接続されていません。設定画面で接続してください。");
 
-      // ★ access_token をクエリパラメータで渡すことで CORS プリフライト (OPTIONS) を完全に回避し、
-      // 1RTT のゼロ遅延で即座にバイナリ受信を開始する
-      const queryUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&access_token=${encodeURIComponent(token)}`;
-      let res = null;
-      try {
-        res = await fetch(queryUrl, { signal: signal || undefined });
-      } catch (fetchErr) {
-        // ネットワーク切断や一時エラー時のフォールバック
-        console.warn("[drive-service] クエリ形式 fetch 失敗、ヘッダー形式へフォールバック:", fetchErr);
-        const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
-        res = await fetch(url, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: signal || undefined,
-        });
-      }
+      // ★ セキュリティ: OAuth トークンを URL クエリに露出させず、常に Authorization: Bearer ヘッダで送信する
+      const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: signal || undefined,
+      });
 
       if (!res.ok) {
         if (res.status === 401) {
@@ -1681,7 +1718,7 @@ export async function clearDriveStreamSession() {
   _driveSessionPromise = null;
   if (typeof fetch === "undefined") return;
   try {
-    await fetch("/api/drive-session", { method: "DELETE" });
+    await fetch("/api/drive-session", { method: "DELETE", credentials: "same-origin" });
   } catch (_) {}
 }
 
@@ -1744,7 +1781,8 @@ export async function promptDriveReconnectModal({
     const modalTitle = title || "☁ Google Drive の再連携";
     const modalBodyIntro = bodyText || "Google Drive の認証有効期限が切れているか未連携のため、Google アカウントを選択してログインするとそのまま再生を開始します。";
     const redirectUri = (typeof window !== "undefined" && window.location) ? (window.location.origin + window.location.pathname) : "";
-    const oauthDirectUrl = savedClientId ? `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(savedClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=token&scope=${encodeURIComponent("https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file openid email profile")}&prompt=select_account` : "";
+    const oauthState = savedClientId ? createDriveOAuthState() : "";
+    const oauthDirectUrl = savedClientId ? `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(savedClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=token&scope=${encodeURIComponent("https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file openid email profile")}&state=${encodeURIComponent(oauthState)}&prompt=select_account` : "";
 
     const container = document.createElement("div");
     container.className = "gdrive-reconnect-modal";
@@ -1764,13 +1802,13 @@ export async function promptDriveReconnectModal({
 
       ${oauthDirectUrl ? `
         <div style="margin-top:-4px; text-align:center;">
-          <a href="${oauthDirectUrl}" class="btn" id="gd-reconnect-direct-link" style="display:flex; align-items:center; justify-content:center; gap:6px; font-size:0.86rem; text-decoration:none; padding:8px 12px; background:transparent; border:1px solid var(--border-color, rgba(255,255,255,0.15));">
+          <a href="${escapeAttr(oauthDirectUrl)}" class="btn" id="gd-reconnect-direct-link" style="display:flex; align-items:center; justify-content:center; gap:6px; font-size:0.86rem; text-decoration:none; padding:8px 12px; background:transparent; border:1px solid var(--border);">
             🌐 ポップアップが開かない場合はこちら（リダイレクトでアカウント選択）
           </a>
         </div>
       ` : ""}
 
-      <details style="font-size:0.84rem; color:var(--text-muted, #9ca3af);" ${!savedClientId ? "open" : ""}>
+      <details style="font-size:0.84rem; color:var(--fg-muted, #9ca3af);" ${!savedClientId ? "open" : ""}>
         <summary style="cursor:pointer; user-select:none; padding:4px 0;">詳細設定（Client ID / アクセストークン直接入力）</summary>
         <div style="display:flex; flex-direction:column; gap:10px; margin-top:10px; padding:10px; border-radius:8px; background:rgba(255,255,255,0.04);">
           <label style="display:flex; flex-direction:column; gap:4px;">
@@ -2624,7 +2662,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         以下のいずれかの方法で接続してください。
       </div>
 
-      <div style="background: var(--bg-surface); padding: 12px; border-radius: 8px; margin-bottom: 16px; border: 1px solid var(--border-color);">
+      <div style="background: var(--bg-elev); padding: 12px; border-radius: 8px; margin-bottom: 16px; border: 1px solid var(--border);">
         <h4 style="margin: 0 0 8px 0; font-size: 14px;">方法 1: Google アカウントでログイン (OAuth)</h4>
         <div class="modal-row" style="margin-bottom: 8px;">
           <label for="drive-client-id" style="font-size: 12px;">Google Cloud Client ID</label>
@@ -2638,7 +2676,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         </button>
       </div>
 
-      <div style="background: var(--bg-surface); padding: 12px; border-radius: 8px; margin-bottom: 12px; border: 1px solid var(--border-color);">
+      <div style="background: var(--bg-elev); padding: 12px; border-radius: 8px; margin-bottom: 12px; border: 1px solid var(--border);">
         <h4 style="margin: 0 0 8px 0; font-size: 14px;">方法 2: Access Token を直接入力 (Client ID 設定不要)</h4>
         <div style="font-size: 11px; color: var(--fg-muted); margin-bottom: 8px; line-height: 1.4;">
           Google Cloud の設定を省略したい場合、<a href="https://developers.google.com/oauthplayground" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:underline;">OAuth 2.0 Playground</a> で <code>drive.readonly</code> の一時トークンを発行して貼り付けるだけで即座に接続できます。
@@ -2763,7 +2801,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
 
       <!-- 検索バー -->
       <div style="display: flex; gap: 6px;">
-        <input type="search" id="drive-search-input" placeholder="Google Drive 内を検索 (曲名・フォルダ名)…" style="flex: 1; font-size: 12px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--fg);" />
+        <input type="search" id="drive-search-input" placeholder="Google Drive 内を検索 (曲名・フォルダ名)…" style="flex: 1; font-size: 12px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg);" />
         <button class="btn" id="btn-drive-search" style="padding: 6px 12px; font-size: 12px;">検索</button>
       </div>
 
@@ -2772,7 +2810,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         <button class="btn" id="btn-drive-back" style="padding: 4px 10px; font-size: 11px; white-space: nowrap;" title="上の階層へ戻る" disabled>
           ◀ 戻る
         </button>
-        <div id="drive-breadcrumbs" style="flex: 1; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 11px; padding: 4px 8px; background: var(--bg-surface); border-radius: 6px; border: 1px solid var(--border-color); min-height: 28px;"></div>
+        <div id="drive-breadcrumbs" style="flex: 1; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 11px; padding: 4px 8px; background: var(--bg-elev); border-radius: 6px; border: 1px solid var(--border); min-height: 28px;"></div>
       </div>
 
       <!-- アクションバー -->
@@ -2797,7 +2835,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       </div>
 
       <!-- アイテム一覧領域 -->
-      <div id="drive-file-list" style="max-height: 360px; min-height: 220px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-surface); padding: 4px;">
+      <div id="drive-file-list" style="max-height: 360px; min-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elev); padding: 4px;">
         <div style="padding: 30px; text-align: center; color: var(--fg-muted); font-size: 12px;">
           読み込み中…
         </div>
@@ -3132,7 +3170,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       // フォルダ一覧
       for (const f of folders) {
         html += `
-          <div class="drive-folder-row" data-folder-id="${f.id}" data-folder-name="${escapeAttr(f.name)}" style="display:flex; align-items:center; justify-content:space-between; padding:8px 10px; border-radius:6px; margin-bottom:3px; background:rgba(255,255,255,0.03); border-bottom:1px solid var(--border-color); cursor:pointer;">
+          <div class="drive-folder-row" data-folder-id="${escapeAttr(f.id)}" data-folder-name="${escapeAttr(f.name)}" style="display:flex; align-items:center; justify-content:space-between; padding:8px 10px; border-radius:6px; margin-bottom:3px; background:rgba(255,255,255,0.03); border-bottom:1px solid var(--border); cursor:pointer;">
             <div class="drive-folder-click" style="display:flex; align-items:center; gap:10px; flex:1; min-width:0;">
               <span style="font-size:18px; line-height:1;">📁</span>
               <div style="flex:1; min-width:0;">
@@ -3140,7 +3178,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
                 <div style="font-size:10px; color:var(--fg-muted);">フォルダ (タップして開く)</div>
               </div>
             </div>
-            <button class="btn btn-add-folder-quick" data-folder-id="${f.id}" data-folder-name="${escapeAttr(f.name)}" style="padding:4px 8px; font-size:11px; white-space:nowrap; margin-left:8px;" title="このフォルダ内の曲を一括追加">
+            <button class="btn btn-add-folder-quick" data-folder-id="${escapeAttr(f.id)}" data-folder-name="${escapeAttr(f.name)}" style="padding:4px 8px; font-size:11px; white-space:nowrap; margin-left:8px;" title="このフォルダ内の曲を一括追加">
               ⚡ 一括追加
             </button>
           </div>
@@ -3158,8 +3196,8 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         const isChecked = selectedFileIds.has(af.id);
 
         html += `
-          <label class="drive-file-row" style="display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:6px; margin-bottom:3px; cursor:pointer; border-bottom:1px solid var(--border-color); font-size:12px;">
-            <input type="checkbox" class="drive-file-chk" data-file-id="${af.id}" ${isChecked ? "checked" : ""} style="width:18px; height:18px; cursor:pointer; flex-shrink:0;" />
+          <label class="drive-file-row" style="display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:6px; margin-bottom:3px; cursor:pointer; border-bottom:1px solid var(--border); font-size:12px;">
+            <input type="checkbox" class="drive-file-chk" data-file-id="${escapeAttr(af.id)}" ${isChecked ? "checked" : ""} style="width:18px; height:18px; cursor:pointer; flex-shrink:0;" />
             <div style="flex:1; min-width:0;">
               <div style="font-weight:500; color:var(--fg); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
                 ${escapeHtml(af.name)}
@@ -3319,8 +3357,8 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
   const renderError = (err, onRetry) => {
     const is403 = String(err.message).includes("403");
     fileListEl.innerHTML = `
-      <div style="padding: 16px; text-align: left; background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 8px; font-size: 12px; line-height: 1.6;">
-        <div style="color: var(--err, #ff453a); font-weight: bold; margin-bottom: 8px; font-size: 13px;">
+      <div style="padding: 16px; text-align: left; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; line-height: 1.6;">
+        <div style="color: var(--danger, #ff453a); font-weight: bold; margin-bottom: 8px; font-size: 13px;">
           ⚠️ 一覧の取得に失敗しました
         </div>
         <div style="white-space: pre-wrap; color: var(--fg); margin-bottom: 12px;">${escapeHtml(err.message)}</div>
@@ -3452,8 +3490,9 @@ export async function getOrCreateDriveFolder(folderName = "MUSIC-PLAYER", parent
 
   // 1. 既存フォルダを検索
   try {
-    const query = `name = '${folderName.replace(/'/g, "\\'")}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false` +
-      (parentFolderId ? ` and '${parentFolderId}' in parents` : "");
+    const safeParent = parentFolderId ? assertValidDriveFolderId(parentFolderId) : null;
+    const query = `name = '${escapeDriveQueryLiteral(folderName)}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false` +
+      (safeParent ? ` and '${safeParent}' in parents` : "");
     const searchUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&fields=files(id,name)`;
     const searchRes = await fetch(searchUrl, {
       headers: { Authorization: `Bearer ${token}` },
@@ -3645,8 +3684,8 @@ export async function uploadFileToDrive(arg1, arg2 = null, arg3 = null) {
   if (fileId && (name || targetFolderId)) {
     try {
       const patchUrl = targetFolderId
-        ? `https://www.googleapis.com/drive/v3/files/${fileId}?addParents=${targetFolderId}&fields=id,name,mimeType`
-        : `https://www.googleapis.com/drive/v3/files/${fileId}?fields=id,name,mimeType`;
+        ? `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?addParents=${encodeURIComponent(targetFolderId)}&fields=id,name,mimeType`
+        : `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType`;
 
       await fetch(patchUrl, {
         method: "PATCH",
@@ -3680,9 +3719,10 @@ export async function findDriveFileByName(fileName, folderId = null) {
   const token = await getDriveToken();
   if (!token) return null;
 
-  let q = `trashed = false and name = '${fileName.replace(/'/g, "")}'`;
+  let q = `trashed = false and name = '${escapeDriveQueryLiteral(fileName)}'`;
   if (folderId) {
-    q += ` and '${folderId}' in parents`;
+    const safeFolderId = assertValidDriveFolderId(folderId);
+    q += ` and '${safeFolderId}' in parents`;
   }
 
   const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=1&fields=files(id,name,mimeType,size,modifiedTime)&orderBy=modifiedTime desc`;

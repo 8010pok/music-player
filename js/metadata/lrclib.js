@@ -10,8 +10,18 @@
 import { parseLrc } from "./lyrics.js";
 import { isPlaceholderArtist, parseArtistAndTitle } from "../lastfm/scrobble-cleaner.js";
 
-// メモリ内キャッシュ (同一曲の重複フェッチ防止)
+// メモリ内キャッシュ (同一曲の重複フェッチ防止・上限付き LRU)
+const LYRICS_CACHE_MAX = 200;
 const lyricsCache = new Map();
+
+function putLyricsCache(key, value) {
+  if (lyricsCache.has(key)) lyricsCache.delete(key);
+  lyricsCache.set(key, value);
+  if (lyricsCache.size > LYRICS_CACHE_MAX) {
+    const oldest = lyricsCache.keys().next().value;
+    if (oldest !== undefined) lyricsCache.delete(oldest);
+  }
+}
 
 /**
  * 歌詞キャッシュを設定・更新（手動登録・選択時）
@@ -21,7 +31,7 @@ export function setLyricsCache(title, artist = "", lyrics = null) {
   const cArtist = cleanArtistForLyrics(artist);
   if (!cTitle) return;
   const key = `${cArtist.toLowerCase()}|||${cTitle.toLowerCase()}`;
-  lyricsCache.set(key, lyrics);
+  putLyricsCache(key, lyrics);
 }
 
 /**
@@ -107,7 +117,8 @@ export function isArtistMatch(candidateArtist, expectedArtist) {
   const normalize = (s) =>
     s
       .toLowerCase()
-      .replace(/[\s\-_・/／\\()（）[\]「」『』feat.ft.with×,、&・:：'"]+/gi, "")
+      .replace(/\b(?:feat\.?|ft\.?|with)\b/gi, "")
+      .replace(/[\s\-_・/／\\()（）[\]「」『』×,、&:：'"]+/g, "")
       .trim();
 
   const cNorm = normalize(candidateArtist);
@@ -161,15 +172,17 @@ export function isDurationMatch(candidateDur, expectedDur, maxDiffSec = 35) {
   return Math.abs(candidateDur - expectedDur) <= maxDiffSec;
 }
 
-const LRCLIB_HEADERS = {
-  "User-Agent": "MusicPlayer/1.0 (https://music-player.app)",
-  "Lrclib-Client": "MusicPlayer-PWA (https://github.com/8010pok/music-player)",
-};
+const LYRICS_FETCH_TIMEOUT_MS = 8000;
+
+function fetchWithTimeout(url, opts = {}) {
+  const signal = opts.signal || (typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(LYRICS_FETCH_TIMEOUT_MS) : undefined);
+  return fetch(url, { ...opts, signal });
+}
 
 /**
  * LRCLIB 単一トラック詳細取得 (/api/get)
  */
-async function fetchLrclibGet(title, artist = "", album = "", duration = 0) {
+async function fetchLrclibGet(title, artist = "", album = "", duration = 0, tracker = null) {
   try {
     const params = new URLSearchParams({ track_name: title });
     if (artist) params.set("artist_name", artist);
@@ -180,9 +193,8 @@ async function fetchLrclibGet(title, artist = "", album = "", duration = 0) {
       params.set("duration", Math.round(duration).toString());
     }
 
-    const res = await fetch(`https://lrclib.net/api/get?${params.toString()}`, {
-      headers: LRCLIB_HEADERS,
-    });
+    const res = await fetchWithTimeout(`https://lrclib.net/api/get?${params.toString()}`);
+    if (res.status >= 500 && tracker) tracker.hadTransientError = true;
     if (res.ok) {
       const data = await res.json();
       if (data && (data.syncedLyrics || data.plainLyrics)) {
@@ -202,21 +214,22 @@ async function fetchLrclibGet(title, artist = "", album = "", duration = 0) {
         }
       }
     }
-  } catch (_) {}
+  } catch (_) {
+    if (tracker) tracker.hadTransientError = true;
+  }
   return null;
 }
 
 /**
  * LRCLIB フィールド検索 (/api/search?track_name=...&artist_name=...)
  */
-async function fetchLrclibSearchFields(title, artist = "", duration = 0) {
+async function fetchLrclibSearchFields(title, artist = "", duration = 0, tracker = null) {
   try {
     const params = new URLSearchParams({ track_name: title });
     if (artist) params.set("artist_name", artist);
 
-    const res = await fetch(`https://lrclib.net/api/search?${params.toString()}`, {
-      headers: LRCLIB_HEADERS,
-    });
+    const res = await fetchWithTimeout(`https://lrclib.net/api/search?${params.toString()}`);
+    if (res.status >= 500 && tracker) tracker.hadTransientError = true;
     if (res.ok) {
       const items = await res.json();
       if (Array.isArray(items) && items.length > 0) {
@@ -253,21 +266,22 @@ async function fetchLrclibSearchFields(title, artist = "", duration = 0) {
         }
       }
     }
-  } catch (_) {}
+  } catch (_) {
+    if (tracker) tracker.hadTransientError = true;
+  }
   return null;
 }
 
 /**
  * LRCLIB 全文クエリ検索 (/api/search?q=...) - 厳格照合ガード付き
  */
-async function fetchLrclibSearchQ(queryText, expectedArtist = "", expectedTitle = "", duration = 0) {
+async function fetchLrclibSearchQ(queryText, expectedArtist = "", expectedTitle = "", duration = 0, tracker = null) {
   try {
     const q = queryText.trim();
     if (!q) return null;
 
-    const res = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, {
-      headers: LRCLIB_HEADERS,
-    });
+    const res = await fetchWithTimeout(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
+    if (res.status >= 500 && tracker) tracker.hadTransientError = true;
     if (res.ok) {
       const items = await res.json();
       if (Array.isArray(items) && items.length > 0) {
@@ -301,18 +315,21 @@ async function fetchLrclibSearchQ(queryText, expectedArtist = "", expectedTitle 
         }
       }
     }
-  } catch (_) {}
+  } catch (_) {
+    if (tracker) tracker.hadTransientError = true;
+  }
   return null;
 }
 
 /**
  * Lyrics.ovh からのプレーン歌詞フォールバック取得
  */
-async function fetchLyricsOvh(title, artist) {
+async function fetchLyricsOvh(title, artist, tracker = null) {
   if (!title || !artist) return null;
   try {
     const url = `https://api.lyrics.ovh/v1/${encodeURIComponent(artist)}/${encodeURIComponent(title)}`;
-    const res = await fetch(url);
+    const res = await fetchWithTimeout(url);
+    if (res.status >= 500 && tracker) tracker.hadTransientError = true;
     if (res.ok) {
       const data = await res.json();
       if (data && data.lyrics && typeof data.lyrics === "string" && data.lyrics.trim().length > 10) {
@@ -325,7 +342,9 @@ async function fetchLyricsOvh(title, artist) {
         };
       }
     }
-  } catch (_) {}
+  } catch (_) {
+    if (tracker) tracker.hadTransientError = true;
+  }
   return null;
 }
 
@@ -362,66 +381,74 @@ export async function fetchOnlineLyrics({ title, artist = "", album = "", durati
     return lyricsCache.get(cacheKey);
   }
 
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return null;
+  }
+
+  const tracker = { hadTransientError: false };
   const baseTitle = stripParenthesesAndSubtitles(effectiveTitle);
   const primaryArtist = extractPrimaryArtist(effectiveArtist);
 
   // 1. LRCLIB: /api/get (曲名 + アーティスト + アルバム + duration 完全一致)
-  let found = await fetchLrclibGet(cTitle, cArtist, album, duration);
+  let found = await fetchLrclibGet(cTitle, cArtist, album, duration, tracker);
   if (found) {
-    lyricsCache.set(cacheKey, found);
+    putLyricsCache(cacheKey, found);
     return found;
   }
 
   // 2. LRCLIB: /api/get (曲名 + アーティスト名のみ)
   if (album || duration) {
-    found = await fetchLrclibGet(cTitle, cArtist, null, 0);
+    found = await fetchLrclibGet(cTitle, cArtist, null, 0, tracker);
     if (found) {
-      lyricsCache.set(cacheKey, found);
+      putLyricsCache(cacheKey, found);
       return found;
     }
   }
 
   // 3. LRCLIB: /api/search?track_name=...&artist_name=... (フィールド指定検索・最も確実)
-  found = await fetchLrclibSearchFields(cTitle, cArtist, duration);
+  found = await fetchLrclibSearchFields(cTitle, cArtist, duration, tracker);
   if (found) {
-    lyricsCache.set(cacheKey, found);
+    putLyricsCache(cacheKey, found);
     return found;
   }
 
   // 4. ベースタイトル (サブタイトル・カッコ除去) + プライマリアーティストで再試行
   if (baseTitle && (baseTitle !== cTitle || primaryArtist !== cArtist)) {
-    found = await fetchLrclibSearchFields(baseTitle, primaryArtist || cArtist, duration);
+    found = await fetchLrclibSearchFields(baseTitle, primaryArtist || cArtist, duration, tracker);
     if (found) {
-      lyricsCache.set(cacheKey, found);
+      putLyricsCache(cacheKey, found);
       return found;
     }
   }
 
   // 5. LRCLIB: 全文検索 (アーティスト名・曲名の厳格マッチングガード付き)
   const searchQ = cArtist ? `${cArtist} ${cTitle}` : cTitle;
-  found = await fetchLrclibSearchQ(searchQ, cArtist, cTitle, duration);
+  found = await fetchLrclibSearchQ(searchQ, cArtist, cTitle, duration, tracker);
   if (found) {
-    lyricsCache.set(cacheKey, found);
+    putLyricsCache(cacheKey, found);
     return found;
   }
 
   // 6. Lyrics.ovh フォールバック (洋楽・邦楽のプレーンテキスト歌詞)
   if (cArtist && cTitle) {
-    found = await fetchLyricsOvh(cTitle, cArtist);
+    found = await fetchLyricsOvh(cTitle, cArtist, tracker);
     if (found) {
-      lyricsCache.set(cacheKey, found);
+      putLyricsCache(cacheKey, found);
       return found;
     }
     if (baseTitle && baseTitle !== cTitle) {
-      found = await fetchLyricsOvh(baseTitle, primaryArtist || cArtist);
+      found = await fetchLyricsOvh(baseTitle, primaryArtist || cArtist, tracker);
       if (found) {
-        lyricsCache.set(cacheKey, found);
+        putLyricsCache(cacheKey, found);
         return found;
       }
     }
   }
 
-  lyricsCache.set(cacheKey, null);
+  // 通信障害や 5xx が起きていない純粋な「該当なし」のときのみ null キャッシュする
+  if (!tracker.hadTransientError) {
+    putLyricsCache(cacheKey, null);
+  }
   return null;
 }
 

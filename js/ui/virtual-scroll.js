@@ -38,8 +38,10 @@ export class VirtualList {
     this.lastStartIndex = -1;
     this.lastEndIndex = -1;
     this.rafId = null;
+    this._measuredHeight = false;
 
     this.onScroll = this.onScroll.bind(this);
+    this.onResize = this.onResize.bind(this);
     this.attach();
   }
 
@@ -50,8 +52,13 @@ export class VirtualList {
       target.addEventListener("scroll", this.onScroll, { passive: true });
     }
     if (isWin) {
-      window.addEventListener("resize", this.onScroll, { passive: true });
+      window.addEventListener("resize", this.onResize, { passive: true });
     }
+  }
+
+  onResize() {
+    this._measuredHeight = false;
+    this.onScroll();
   }
 
   destroy() {
@@ -67,7 +74,7 @@ export class VirtualList {
       target.removeEventListener("scroll", this.onScroll);
     }
     if (isWin) {
-      window.removeEventListener("resize", this.onScroll);
+      window.removeEventListener("resize", this.onResize);
     }
     if (this.container && this.container.style) {
       this.container.style.paddingTop = "";
@@ -146,6 +153,27 @@ export class VirtualList {
 
     const slice = this.items.slice(startIndex, endIndex);
     this.container.innerHTML = slice.map((item, i) => this.renderItem(item, startIndex + i)).join("");
+
+    // 実レンダリング後の先頭行高さ（+ gap）を実測し、iPad/PC での高さズレを自動補正
+    if (!this._measuredHeight && this.container.firstElementChild?.getBoundingClientRect) {
+      const firstH = this.container.firstElementChild.getBoundingClientRect().height;
+      if (firstH >= 32 && firstH <= 160) {
+        let gap = 0;
+        if (typeof getComputedStyle === "function") {
+          const cs = getComputedStyle(this.container);
+          gap = parseFloat(cs.rowGap || cs.gap || "0") || 0;
+        }
+        const measured = Math.round(firstH + gap);
+        if (Math.abs(measured - this.itemHeight) >= 3) {
+          this.itemHeight = measured;
+          this._measuredHeight = true;
+          this.container.style.paddingTop = `${startIndex * this.itemHeight}px`;
+          this.container.style.paddingBottom = `${Math.max(0, (total - endIndex) * this.itemHeight)}px`;
+        } else {
+          this._measuredHeight = true;
+        }
+      }
+    }
   }
 
   /**

@@ -25,19 +25,25 @@ function verifyOrigin(req) {
   const host = req.headers.get("host");
   const secFetchSite = req.headers.get("sec-fetch-site");
 
-  // Sec-Fetch-Site が存在する場合、cross-site を拒絶
-  if (secFetchSite && secFetchSite === "cross-site") {
+  // Sec-Fetch-Site が存在する場合、same-origin / none 以外（cross-site, same-site 等）を拒絶
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
     return false;
   }
 
-  // Origin が存在する場合、自ホストと一致することを確認
-  if (origin && host) {
+  // Origin が存在する場合、HTTPS（開発環境 localhost 除く）かつ自ホスト一致を確認
+  if (origin) {
     try {
-      const originHost = new URL(origin).host;
-      if (originHost !== host) return false;
+      const originUrl = new URL(origin);
+      const reqHost = host || new URL(req.url).host;
+      if (originUrl.host !== reqHost) return false;
+      const isLocal = originUrl.hostname === "localhost" || originUrl.hostname === "127.0.0.1";
+      if (!isLocal && originUrl.protocol !== "https:") return false;
     } catch {
       return false;
     }
+  } else if (req.method === "POST" || req.method === "DELETE") {
+    // 状態変更リクエストは Origin または Sec-Fetch-Site: same-origin を必須化
+    if (secFetchSite !== "same-origin") return false;
   }
 
   return true;
@@ -82,11 +88,12 @@ export default async function handler(req) {
     // - HttpOnly: JavaScript から参照不可 (XSS 防止)
     // - Secure: HTTPS 接続時のみ送信
     // - SameSite=Lax: iOS WebKit CoreMedia (メディアサブプロセス) からの audio.src リクエストで確実に Cookie を送出
-    // - Path=/api: セッション作成・削除および中継ストリーミングに限定し、静的リソース (/, /js, /css 等) への露出を完全遮断
-    const cookieHeader = `drive_stream_token=${encodeURIComponent(token)}; Path=/api; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
+    // - Path=/api/drive-stream: 中継ストリーミング専用パスに限定し、/api/youtube 等への露出を完全遮断
+    const cookieHeader = `drive_stream_token=${encodeURIComponent(token)}; Path=/api/drive-stream; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
 
     const headers = new Headers();
     headers.set("Content-Type", "application/json");
+    headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Cache-Control", "no-store, private");
     headers.set("Set-Cookie", cookieHeader);
 
@@ -98,10 +105,11 @@ export default async function handler(req) {
 
   // 2. セッション破棄 (DELETE)
   if (req.method === "DELETE") {
-    const clearCookieHeader = `drive_stream_token=; Path=/api; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=Lax`;
+    const clearCookieHeader = `drive_stream_token=; Path=/api/drive-stream; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=Lax`;
 
     const headers = new Headers();
     headers.set("Content-Type", "application/json");
+    headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Cache-Control", "no-store, private");
     headers.set("Set-Cookie", clearCookieHeader);
 

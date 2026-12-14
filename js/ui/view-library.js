@@ -219,11 +219,17 @@ export async function mount(root) {
     });
   }
   if (refs.albumGrid) {
-    refs.albumGrid.addEventListener("click", (e) => {
-      const card = e.target.closest(".album-card");
+    const openAlbumCard = (card) => {
       if (card && card.dataset.key) {
         persistLibraryState();
         go("album", { key: card.dataset.key });
+      }
+    };
+    refs.albumGrid.addEventListener("click", (e) => openAlbumCard(e.target.closest(".album-card")));
+    refs.albumGrid.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        const card = e.target.closest(".album-card");
+        if (card) { e.preventDefault(); openAlbumCard(card); }
       }
     });
   }
@@ -244,14 +250,20 @@ export async function mount(root) {
     });
   }
   if (refs.artistList) {
-    refs.artistList.addEventListener("click", (e) => {
-      const row = e.target.closest(".artist-row");
+    const openArtistRow = (row) => {
       if (row && (row.dataset.key || row.dataset.name)) {
         persistLibraryState();
         go("artist", {
           key: row.dataset.key || "",
           name: row.dataset.name || "",
         });
+      }
+    };
+    refs.artistList.addEventListener("click", (e) => openArtistRow(e.target.closest(".artist-row")));
+    refs.artistList.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        const row = e.target.closest(".artist-row");
+        if (row) { e.preventDefault(); openArtistRow(row); }
       }
     });
   }
@@ -332,7 +344,7 @@ export async function mount(root) {
               <div style="margin-bottom: 12px;">
                 iOS / iPadOS のブラウザ仕様により、端末の「フォルダ選択（webkitdirectory）」は曲が取得できず 0 件になります。
               </div>
-              <div style="background: var(--bg-surface); padding: 12px; border-radius: 8px; border: 1px solid var(--border-color); margin-bottom: 12px;">
+              <div style="background: var(--bg-elev); padding: 12px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 12px;">
                 <strong style="color: var(--accent);">フォルダ内の曲を追加する方法:</strong>
                 <div style="margin-top: 8px; line-height: 1.6;">
                   1. <strong>☁ Google Drive から追加（推奨）:</strong><br/>
@@ -713,17 +725,17 @@ function render() {
       </div>
 
       <!-- Apple Music スタイル ライブラリタブ (アーティスト最前面 / アルバム / 曲) -->
-      <div class="library-tabs-bar" role="tablist">
-        <button class="library-tab-btn ${activeTab === "artists" ? "is-active" : ""}" data-tab="artists" role="tab">アーティスト</button>
-        <button class="library-tab-btn ${activeTab === "albums" ? "is-active" : ""}" data-tab="albums" role="tab">アルバム</button>
-        <button class="library-tab-btn ${activeTab === "tracks" ? "is-active" : ""}" data-tab="tracks" role="tab">曲</button>
+      <div class="library-tabs-bar" role="tablist" aria-label="ライブラリ表示切替">
+        <button class="library-tab-btn ${activeTab === "artists" ? "is-active" : ""}" data-tab="artists" role="tab" aria-selected="${activeTab === "artists" ? "true" : "false"}" aria-controls="panel-artists">アーティスト</button>
+        <button class="library-tab-btn ${activeTab === "albums" ? "is-active" : ""}" data-tab="albums" role="tab" aria-selected="${activeTab === "albums" ? "true" : "false"}" aria-controls="panel-albums">アルバム</button>
+        <button class="library-tab-btn ${activeTab === "tracks" ? "is-active" : ""}" data-tab="tracks" role="tab" aria-selected="${activeTab === "tracks" ? "true" : "false"}" aria-controls="panel-tracks">曲</button>
       </div>
 
       <!-- タブ 1: アーティスト (メイン画面) -->
-      <div class="library-tab-panel" id="panel-artists" ${activeTab !== "artists" ? "hidden" : ""}>
+      <div class="library-tab-panel" id="panel-artists" role="tabpanel" ${activeTab !== "artists" ? "hidden" : ""}>
         <div class="library-toolbar">
-          <input type="search" id="artist-search" placeholder="アーティスト名を検索" autocomplete="off" value="${escapeAttr(artistFilterText)}" />
-          <select id="artist-sort">
+          <input type="search" id="artist-search" aria-label="アーティスト名を検索" placeholder="アーティスト名を検索" autocomplete="off" value="${escapeAttr(artistFilterText)}" />
+          <select id="artist-sort" aria-label="アーティストの並び順">
             <option value="name-asc">名前 (昇順)</option>
             <option value="name-desc">名前 (降順)</option>
             <option value="tracks-desc">曲数が多い順</option>
@@ -737,10 +749,10 @@ function render() {
       </div>
 
       <!-- タブ 2: アルバム -->
-      <div class="library-tab-panel" id="panel-albums" ${activeTab !== "albums" ? "hidden" : ""}>
+      <div class="library-tab-panel" id="panel-albums" role="tabpanel" ${activeTab !== "albums" ? "hidden" : ""}>
         <div class="library-toolbar">
-          <input type="search" id="album-search" placeholder="アルバム・アーティスト・年を検索" autocomplete="off" value="${escapeAttr(albumFilterText)}" />
-          <select id="album-sort">
+          <input type="search" id="album-search" aria-label="アルバム・アーティスト・年を検索" placeholder="アルバム・アーティスト・年を検索" autocomplete="off" value="${escapeAttr(albumFilterText)}" />
+          <select id="album-sort" aria-label="アルバムの並び順">
             <option value="title-asc">アルバム名 (昇順)</option>
             <option value="title-desc">アルバム名 (降順)</option>
             <option value="artist-asc">アーティスト名 (昇順)</option>
@@ -754,10 +766,10 @@ function render() {
       </div>
 
       <!-- タブ 3: 曲 -->
-      <div class="library-tab-panel" id="panel-tracks" ${activeTab !== "tracks" ? "hidden" : ""}>
+      <div class="library-tab-panel" id="panel-tracks" role="tabpanel" ${activeTab !== "tracks" ? "hidden" : ""}>
         <div class="library-toolbar">
-          <input type="search" id="lib-search" placeholder="検索: 曲タイトルなどを入力" value="${escapeAttr(filterText)}" />
-          <select id="lib-sort">
+          <input type="search" id="lib-search" aria-label="曲を検索" placeholder="検索: 曲タイトルなどを入力" value="${escapeAttr(filterText)}" />
+          <select id="lib-sort" aria-label="曲の並び順">
             <option value="manual-asc">手動並び替え</option>
             <option value="year-desc">リリース年 (新しい順)</option>
             <option value="year-asc">リリース年 (古い順)</option>
@@ -926,7 +938,12 @@ function renderList(refs) {
   const filterActive = !!filterText || !showDisabled || quickFilter !== "all";
   const isManualSort = sortKey === "manual-asc" && !filterActive;
 
-  if (virtualList && virtualList.container === refs.list) {
+  if (list.length === 0) {
+    if (virtualList && virtualList.container === refs.list) {
+      virtualList.setItems([], { bypass: true });
+    }
+    refs.list.innerHTML = `<li class="empty-state">${tracksCache.length === 0 ? "ライブラリに曲がありません。上のボタンから音源を追加してください。" : "該当する曲が見つかりません。"}</li>`;
+  } else if (virtualList && virtualList.container === refs.list) {
     virtualList.setItems(list, { bypass: isManualSort || !!dragState });
   } else {
     refs.list.innerHTML = list.map((t) => rowHtml(t, cur)).join("");
@@ -971,7 +988,7 @@ function renderAlbums(refs) {
   refs.albumGrid.innerHTML = list.map((a) => {
     const artUrl = a.artworkTrack ? getArtworkUrl(a.artworkTrack) : null;
     const artImg = artUrl
-      ? `<img class="album-card-art" src="${escapeAttr(artUrl)}" alt="${escapeAttr(a.title)}" loading="lazy" decoding="async" onerror="this.onerror=null;this.replaceWith(Object.assign(document.createElement('div'),{className:'album-card-art album-card-placeholder',textContent:'💿'}))" />`
+      ? `<img class="album-card-art" src="${escapeAttr(artUrl)}" alt="${escapeAttr(a.title)}" loading="lazy" decoding="async" data-img-fallback="placeholder" data-fallback-class="album-card-art album-card-placeholder" data-fallback-text="💿" />`
       : `<div class="album-card-art album-card-placeholder">💿</div>`;
 
     const metaParts = [];
@@ -1040,7 +1057,7 @@ function renderArtists(refs) {
 
     const artUrl = a.artworkTrack ? getArtworkUrl(a.artworkTrack) : null;
     const avatar = artUrl
-      ? `<img class="artist-row-avatar" src="${escapeAttr(artUrl)}" alt="${escapeAttr(a.name)}" loading="lazy" decoding="async" onerror="this.onerror=null;this.replaceWith(Object.assign(document.createElement('div'),{className:'artist-row-avatar artist-avatar-placeholder',textContent:'👤'}))" />`
+      ? `<img class="artist-row-avatar" src="${escapeAttr(artUrl)}" alt="${escapeAttr(a.name)}" loading="lazy" decoding="async" data-img-fallback="placeholder" data-fallback-class="artist-row-avatar artist-avatar-placeholder" data-fallback-text="👤" />`
       : `<div class="artist-row-avatar artist-avatar-placeholder">👤</div>`;
 
     htmlParts.push(`
@@ -1067,7 +1084,7 @@ function rowHtml(t, cur) {
   // アートワーク URL（無ければ <img> 自体を出さず空の枠を残す）
   const artUrl = getArtworkUrl(t);
   const artImg = artUrl
-    ? `<img class="track-art" src="${escapeAttr(artUrl)}" alt="" loading="lazy" decoding="async" onerror="this.onerror=null;this.replaceWith(Object.assign(document.createElement('div'),{className:'track-art'}))" />`
+    ? `<img class="track-art" src="${escapeAttr(artUrl)}" alt="" loading="lazy" decoding="async" data-img-fallback="placeholder" data-fallback-class="track-art" data-fallback-text="" />`
     : `<div class="track-art"></div>`;
   // 手動並び替えモード時のみドラッグハンドル表示（アートワークの左隣に配置）。
   // ★ ただし検索/「無効非表示」フィルタや選択モードが効いていると一覧は部分集合等になるため、
@@ -1112,11 +1129,11 @@ function rowHtml(t, cur) {
       </div>
       <div class="track-actions">
         ${lovedMark}
-        <button class="icon-btn track-action-btn" data-act="play-next" title="次に再生">⏭</button>
-        <button class="icon-btn track-action-btn" data-act="add-queue" title="キューの末尾に追加">＋</button>
-        <button class="icon-btn" data-act="edit" title="曲の情報を編集">✏</button>
-        <button class="icon-btn" data-act="toggle" title="${toggleTitle}">${toggleIcon}</button>
-        <button class="icon-btn" data-act="delete" title="削除">🗑</button>
+        <button class="icon-btn track-action-btn" data-act="play-next" title="次に再生" aria-label="次に再生">⏭</button>
+        <button class="icon-btn track-action-btn" data-act="add-queue" title="キューの末尾に追加" aria-label="キューの末尾に追加">＋</button>
+        <button class="icon-btn" data-act="edit" title="曲の情報を編集" aria-label="曲の情報を編集">✏</button>
+        <button class="icon-btn" data-act="toggle" title="${toggleTitle}" aria-label="${toggleTitle}">${toggleIcon}</button>
+        <button class="icon-btn" data-act="delete" title="削除" aria-label="削除">🗑</button>
         <button class="icon-btn track-more-btn" data-act="more" title="曲メニュー" aria-label="曲メニュー">
           <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="12" cy="19" r="1.75"/></svg>
         </button>
@@ -1490,7 +1507,7 @@ function openLibraryTrackActionsModal(track, refs) {
   wrap.className = "track-menu-sheet";
   wrap.innerHTML = `
     <div class="track-menu-header">
-      <img class="track-menu-header-art" src="${escapeAttr(artUrl)}" alt="" onerror="this.src='./icons/icon-192.png'" />
+      <img class="track-menu-header-art" src="${escapeAttr(artUrl)}" alt="" data-img-fallback="icon" />
       <div class="track-menu-header-info">
         <div class="track-menu-header-title">${escapeHtml(track.title || "(無題)")}</div>
         <div class="track-menu-header-sub">${escapeHtml(artistText)}</div>
@@ -2372,7 +2389,7 @@ async function openSyncModal(refs) {
       <div style="font-size: 13px; line-height: 1.5; color: var(--fg);">
         iPad と iPhone の間で、曲名・メモ・お気に入り・プレイリスト・並び順などの<strong>変更差分を Google Drive を介して同期</strong>します。
       </div>
-      <div id="quick-sync-status" style="font-size: 12px; color: var(--fg-muted); background: var(--bg-surface); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-color);">
+      <div id="quick-sync-status" style="font-size: 12px; color: var(--fg-muted); background: var(--bg-elev); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border);">
         クラウド同期データを確認中…
       </div>
       <div style="display: flex; flex-direction: column; gap: 10px;">
@@ -2384,7 +2401,7 @@ async function openSyncModal(refs) {
           クラウドの最新変更を受信・マージし、この端末の変更も自動保存します
         </div>
 
-        <details style="font-size: 12px; color: var(--fg-muted); margin-top: 4px; border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 10px; background: var(--bg-surface);">
+        <details style="font-size: 12px; color: var(--fg-muted); margin-top: 4px; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; background: var(--bg-elev);">
           <summary style="cursor: pointer; font-weight: 600; color: var(--fg);">詳細オプション（個別実行）</summary>
           <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 8px;">
             <button class="btn" id="btn-quick-import" style="padding: 9px; font-size: 12px; text-align: center;">
@@ -2396,7 +2413,7 @@ async function openSyncModal(refs) {
           </div>
         </details>
       </div>
-      <div style="font-size: 11px; color: var(--fg-muted); line-height: 1.5; border-top: 1px solid var(--border-color); padding-top: 10px;">
+      <div style="font-size: 11px; color: var(--fg-muted); line-height: 1.5; border-top: 1px solid var(--border); padding-top: 10px;">
         💡 <strong>iPad ↔ iPhone 同期のポイント:</strong><br/>
         iPad で編集した後、iPhone で <strong>「⚡ ワンタップ自動同期」</strong> を押すだけで変更内容が瞬時に反映されます。<br/>
         ※ 端末内の音源ファイルやアートワーク画像は保護され、変更された曲名・メモ・お気に入り等のメタデータが確実に反映されます。<br/>
@@ -2497,7 +2514,7 @@ async function openSyncModal(refs) {
       <div style="font-size: 13px; line-height: 1.5; color: var(--fg);">
         Google Drive と連携すると、AirDrop やファイル保存の手間なく、iPad と iPhone の間でワンタップで変更内容（曲名・メモ・お気に入り等）を同期できます。
       </div>
-      <div style="font-size: 12px; color: var(--fg-muted); background: var(--bg-surface); padding: 10px; border-radius: 6px; border: 1px solid var(--border-color); line-height: 1.5;">
+      <div style="font-size: 12px; color: var(--fg-muted); background: var(--bg-elev); padding: 10px; border-radius: 6px; border: 1px solid var(--border); line-height: 1.5;">
         現在 Google Drive が未接続です。設定画面から Google Drive にログインするか、設定画面のファイル書き出し・読み込みをご利用ください。
       </div>
     `;

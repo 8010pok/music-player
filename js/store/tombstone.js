@@ -64,6 +64,22 @@ export function getDeviceId() {
  * @param {Array<object>} list
  * @returns {boolean} 保存に成功したか
  */
+let _cachedRaw = undefined;
+let _cachedList = null;
+let _cachedMap = null;
+
+function invalidateTombstoneCache() {
+  _cachedRaw = undefined;
+  _cachedList = null;
+  _cachedMap = null;
+}
+
+function updateTombstoneCache(rawStr, list) {
+  _cachedRaw = rawStr;
+  _cachedList = list;
+  _cachedMap = new Map(list.map((t) => [makeTombstoneKey(t.type, t.id), t]));
+}
+
 function safeSaveTombstones(list) {
   if (typeof localStorage === "undefined") return false;
   try {
@@ -72,16 +88,21 @@ function safeSaveTombstones(list) {
     if (toSave.length > MAX_TOMBSTONE_COUNT) {
       toSave = toSave.slice().sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0)).slice(0, MAX_TOMBSTONE_COUNT);
     }
-    localStorage.setItem(STORAGE_KEY_TOMBSTONES, JSON.stringify(toSave));
+    const serialized = JSON.stringify(toSave);
+    localStorage.setItem(STORAGE_KEY_TOMBSTONES, serialized);
+    updateTombstoneCache(serialized, toSave);
     return true;
   } catch (err) {
+    invalidateTombstoneCache();
     console.warn("[tombstone] localStorage への Tombstone 保存失敗 (QuotaExceededError 検査):", err);
     // QuotaExceededError 時の自己修復: 古い順に半減パージして再試行
     if (err && (err.name === "QuotaExceededError" || err.code === 22 || err.code === 1014 || (err.message && err.message.includes("quota")))) {
       try {
         const sorted = list.slice().sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
         const reduced = sorted.slice(0, Math.max(10, Math.floor(sorted.length / 2)));
-        localStorage.setItem(STORAGE_KEY_TOMBSTONES, JSON.stringify(reduced));
+        const serialized = JSON.stringify(reduced);
+        localStorage.setItem(STORAGE_KEY_TOMBSTONES, serialized);
+        updateTombstoneCache(serialized, reduced);
         console.warn(`[tombstone] 容量超過のため古い Tombstone を縮小保存しました (${list.length}件 -> ${reduced.length}件)`);
         return true;
       } catch (retryErr) {
@@ -92,30 +113,54 @@ function safeSaveTombstones(list) {
   }
 }
 
+function loadCachedTombstones() {
+  if (typeof localStorage === "undefined") return { list: [], map: new Map() };
+  const raw = localStorage.getItem(STORAGE_KEY_TOMBSTONES);
+  if (!raw) {
+    updateTombstoneCache(null, []);
+    return { list: [], map: _cachedMap };
+  }
+  const now = Date.now();
+  if (raw === _cachedRaw && _cachedList && _cachedMap) {
+    // 期限切れが無いか軽量チェック
+    let hasExpired = false;
+    for (let i = 0; i < _cachedList.length; i++) {
+      if ((now - _cachedList[i].deletedAt) >= TOMBSTONE_RETENTION_MS) {
+        hasExpired = true;
+        break;
+      }
+    }
+    if (!hasExpired) {
+      return { list: _cachedList, map: _cachedMap };
+    }
+  }
+  try {
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) {
+      updateTombstoneCache(raw, []);
+      return { list: [], map: _cachedMap };
+    }
+    const valid = list.filter((item) => {
+      return item && typeof item.id === "string" && typeof item.deletedAt === "number" && (now - item.deletedAt) < TOMBSTONE_RETENTION_MS;
+    });
+    if (valid.length !== list.length) {
+      safeSaveTombstones(valid);
+    } else {
+      updateTombstoneCache(raw, valid);
+    }
+    return { list: _cachedList || valid, map: _cachedMap || new Map() };
+  } catch (_) {
+    invalidateTombstoneCache();
+    return { list: [], map: new Map() };
+  }
+}
+
 /**
  * 有効なTombstone一覧を取得（365日経過の古い項目は自動パージ）
  * @returns {Array<{ id: string, type: "track"|"playlist", deletedAt: number, deviceId: string }>}
  */
 export function getTombstones() {
-  try {
-    if (typeof localStorage === "undefined") return [];
-    const raw = localStorage.getItem(STORAGE_KEY_TOMBSTONES);
-    if (!raw) return [];
-    const list = JSON.parse(raw);
-    if (!Array.isArray(list)) return [];
-
-    const now = Date.now();
-    const valid = list.filter((item) => {
-      return item && typeof item.id === "string" && typeof item.deletedAt === "number" && (now - item.deletedAt) < TOMBSTONE_RETENTION_MS;
-    });
-
-    if (valid.length !== list.length) {
-      safeSaveTombstones(valid);
-    }
-    return valid;
-  } catch (_) {
-    return [];
-  }
+  return loadCachedTombstones().list.slice();
 }
 
 /**
@@ -217,19 +262,45 @@ export function mergeTombstones(incomingTombstones) {
  * @param {"track"|"playlist"} [type="track"] エンティティ種別
  * @returns {boolean} true: 削除済みとみなす
  */
+/**
+ * 複数アイテムの Tombstone を 1 回の localStorage 書込で一括記録（O(N) 化）
+ * @param {string[]} ids
+ * @param {"track"|"playlist"} [type="track"]
+ * @param {number} [deletedAt]
+ * @param {string|null} [deviceId]
+ * @returns {{ ok: boolean, error?: string }}
+ */
+export function recordTombstonesBatch(ids, type = "track", deletedAt = Date.now(), deviceId = null) {
+  if (!Array.isArray(ids) || ids.length === 0) return { ok: true };
+  if (typeof localStorage === "undefined") {
+    return { ok: false, error: "localStorage が利用できません" };
+  }
+  const normType = type === "playlist" ? "playlist" : "track";
+  const ts = typeof deletedAt === "number" ? deletedAt : Date.now();
+  const devId = deviceId || getDeviceId();
+  try {
+    const { map } = loadCachedTombstones();
+    const nextMap = new Map(map);
+    for (const id of ids) {
+      if (!id || typeof id !== "string") continue;
+      const key = makeTombstoneKey(normType, id);
+      const prev = nextMap.get(key);
+      if (!prev || ts >= prev.deletedAt) {
+        nextMap.set(key, { id, type: normType, deletedAt: ts, deviceId: devId });
+      }
+    }
+    const saved = safeSaveTombstones(Array.from(nextMap.values()));
+    return saved ? { ok: true } : { ok: false, error: "Tombstone 一括保存失敗" };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Tombstone 一括保存時例外" };
+  }
+}
+
 export function isTombstoned(id, entityTimestamp = 0, type = "track") {
   if (!id) return false;
-  const list = getTombstones();
+  const { map } = loadCachedTombstones();
   const normType = type === "playlist" ? "playlist" : "track";
-  const targetKey = makeTombstoneKey(normType, id);
-
-  // 複合キーが一致し、かつエンティティ更新日時よりも新しい削除履歴があるか
-  const found = list.find((t) => {
-    // 互換性: 旧形式レコード (type が無い場合) は track とみなす
-    const tKey = makeTombstoneKey(t.type, t.id);
-    return tKey === targetKey;
-  });
-
+  const found = map.get(makeTombstoneKey(normType, id));
   if (!found) return false;
   return found.deletedAt >= (entityTimestamp || 0);
 }

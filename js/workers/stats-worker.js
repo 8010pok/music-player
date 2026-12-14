@@ -197,9 +197,9 @@ function snapshot(final = false) {
   // 日付判定は JST で行う（UTC ms を getDateKeyJST に渡す）
   let streak = 0;
   let checkUtcMs = Date.now();
-  // 上限は 366。「今日まだ未scrobble」分岐(i===0)で1日消費しても、昨日から
-  // 365 日分を正しく遡れるようにする(off-by-one 回避)。
-  for (let i = 0; i < 366; i++) {
+  // 複数年にわたる連続記録も上限366日で切らず正確に計測する（安全上限 = activeDays + 2）
+  const maxStreakScan = activeDays + 2;
+  for (let i = 0; i < maxStreakScan; i++) {
     const k = getDateKeyJST(checkUtcMs);
     if ((state.byDay[k] || 0) > 0) {
       streak++;
