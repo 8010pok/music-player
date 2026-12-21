@@ -199,6 +199,142 @@ function assertValidDriveFolderId(id) {
   throw new Error("不正な Google Drive フォルダ ID です");
 }
 
+// サーバー側永続 OAuth (/api/drive-oauth) の状態キャッシュ
+let _serverOAuthStatus = null; // { configured: boolean, hasRefreshToken: boolean, checkedAt: number }
+let _autoRefreshTimer = null;
+let _lastServerRefreshAttemptAt = 0;
+
+/**
+ * サーバー側永続 OAuth (/api/drive-oauth) が有効か確認
+ * @param {{ force?: boolean }} [opts]
+ * @returns {Promise<{ configured: boolean, hasRefreshToken: boolean }>}
+ */
+export async function getDriveOAuthServerStatus({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && _serverOAuthStatus && now - _serverOAuthStatus.checkedAt < 60000) {
+    return _serverOAuthStatus;
+  }
+  if (typeof window === "undefined" || typeof fetch !== "function") {
+    return { configured: false, hasRefreshToken: false };
+  }
+  try {
+    const res = await fetch("/api/drive-oauth?action=status", {
+      method: "GET",
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      _serverOAuthStatus = { configured: false, hasRefreshToken: false, checkedAt: now };
+      return _serverOAuthStatus;
+    }
+    const data = await res.json().catch(() => ({}));
+    _serverOAuthStatus = {
+      configured: Boolean(data.configured),
+      hasRefreshToken: Boolean(data.hasRefreshToken),
+      checkedAt: now,
+    };
+    return _serverOAuthStatus;
+  } catch {
+    _serverOAuthStatus = { configured: false, hasRefreshToken: false, checkedAt: now };
+    return _serverOAuthStatus;
+  }
+}
+
+/**
+ * 永続 OAuth 認証フローを開始（Google 同意画面へリダイレクト）
+ * @param {string} [returnHash]
+ */
+export function startDrivePersistentOAuth(returnHash) {
+  if (typeof window === "undefined") return;
+  const hash = returnHash || window.location.hash || "#/library";
+  window.location.href = `/api/drive-oauth?action=start&returnHash=${encodeURIComponent(hash)}`;
+}
+
+/**
+ * Vercel /api/drive-oauth の HttpOnly Refresh Token Cookie でアクセストークンを裏で自動更新する
+ * @returns {Promise<string|null>}
+ */
+export async function refreshDriveTokenViaServer() {
+  if (typeof window === "undefined" || typeof fetch !== "function") return null;
+  const now = Date.now();
+  // 短時間の連続失敗ループを防止（最低 15 秒間隔）
+  if (now - _lastServerRefreshAttemptAt < 15000 && _serverOAuthStatus && !_serverOAuthStatus.hasRefreshToken) {
+    return null;
+  }
+  _lastServerRefreshAttemptAt = now;
+  try {
+    const res = await fetch("/api/drive-oauth", {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "refresh" }),
+    });
+    if (!res.ok) {
+      if (res.status === 503 || res.status === 404) {
+        _serverOAuthStatus = { configured: false, hasRefreshToken: false, checkedAt: Date.now() };
+      } else if (res.status === 401) {
+        _serverOAuthStatus = { configured: true, hasRefreshToken: false, checkedAt: Date.now() };
+      }
+      return null;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (data && data.ok && data.access_token) {
+      _serverOAuthStatus = { configured: true, hasRefreshToken: true, checkedAt: Date.now() };
+      await setDriveToken(data.access_token, {
+        expiresIn: Number(data.expires_in) || 3600,
+        email: data.email || undefined,
+        displayName: data.displayName || undefined,
+      });
+      return data.access_token;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * サーバー側永続 Refresh Cookie を削除
+ */
+export async function clearDrivePersistentOAuthSession() {
+  _serverOAuthStatus = _serverOAuthStatus
+    ? { ..._serverOAuthStatus, hasRefreshToken: false, checkedAt: Date.now() }
+    : null;
+  if (typeof window === "undefined" || typeof fetch !== "function") return;
+  try {
+    await fetch("/api/drive-oauth", {
+      method: "DELETE",
+      credentials: "same-origin",
+    });
+  } catch {}
+}
+
+/**
+ * アプリ起動中にバックグラウンドで自動更新するモニター（5分ごとに期限チェック）
+ * ※ 再生エンジン・スクロブルには一切影響しない
+ */
+export function startDriveAutoRefreshMonitor() {
+  if (typeof window === "undefined" || _autoRefreshTimer) return;
+  const check = async () => {
+    try {
+      const pub = getPublic() || {};
+      const exp = Number(pub.gdriveTokenExpiry) || 0;
+      const remainingMs = exp - Date.now();
+      // 期限切れ or 残り 10 分未満ならサーバー側 Refresh Token で裏更新
+      if (!exp || remainingMs < 10 * 60 * 1000) {
+        const status = await getDriveOAuthServerStatus();
+        if (status.configured && status.hasRefreshToken) {
+          await refreshDriveTokenViaServer();
+        }
+      }
+    } catch {}
+  };
+  _autoRefreshTimer = setInterval(check, 5 * 60 * 1000);
+  // 起動直後にも1回だけ非同期チェック
+  setTimeout(check, 1200);
+}
+
 /**
  * 保存されたアクセストークンを取得（有効期限切れ時は自動サイレントリフレッシュ）
  * @param {{ forceRefresh?: boolean, allowSilentRefresh?: boolean }} [opts]
@@ -238,18 +374,47 @@ export async function getDriveToken({ forceRefresh = false, allowSilentRefresh =
     setLocalStorageToken(null, 0);
   }
 
+  if (!allowSilentRefresh) {
+    recordTokenResolution(!allowSilentRefresh ? "refresh_not_allowed" : "no_identity", pub);
+    return null;
+  }
+
+  // 3.5. 最優先: Vercel /api/drive-oauth (HttpOnly Refresh Token Cookie) によるポップアップ不要の自動更新
+  //      ※ 既知の「未設定/トークン無し」状態でない限り試行する
+  if (
+    typeof window !== "undefined" &&
+    (!_serverOAuthStatus || (_serverOAuthStatus.configured && _serverOAuthStatus.hasRefreshToken))
+  ) {
+    if (_refreshingPromise) return _refreshingPromise;
+    _refreshingPromise = (async () => {
+      try {
+        const serverToken = await refreshDriveTokenViaServer();
+        if (serverToken) {
+          _cachedToken = serverToken;
+          recordTokenResolution("server_refresh_success", pub);
+          return serverToken;
+        }
+      } finally {
+        _refreshingPromise = null;
+      }
+      return null;
+    })();
+    const gotServerToken = await _refreshingPromise;
+    if (gotServerToken) return gotServerToken;
+  }
+
   // ★ 明示的に接続されたアカウント識別子（メールまたは表示名）が存在しない場合は、
   //    prompt: "" のサイレント更新でブラウザのデフォルト別アカウントへ自動接続されるのを防ぐため実行しない。
   const hasConnectedAccountIdentity = Boolean(
     (pub.gdriveUserEmail && String(pub.gdriveUserEmail).trim()) ||
     (pub.gdriveUserDisplayName && String(pub.gdriveUserDisplayName).trim())
   );
-  if (!allowSilentRefresh || !hasConnectedAccountIdentity) {
-    recordTokenResolution(!allowSilentRefresh ? "refresh_not_allowed" : "no_identity", pub);
+  if (!hasConnectedAccountIdentity) {
+    recordTokenResolution("no_identity", pub);
     return null;
   }
 
-  // 4. 有効期限切れ（または forceRefresh）かつ接続アカウントが確定済みの場合のみ自動サイレントリフレッシュを試行
+  // 4. フォールバック: GIS サイレントリフレッシュ
   if (_refreshingPromise) return _refreshingPromise;
 
   const clientId = pub.gdriveClientId;
@@ -331,6 +496,7 @@ export async function clearExpiredDriveToken() {
  */
 export async function disconnectDrive() {
   clearDriveStreamSession().catch(() => {});
+  clearDrivePersistentOAuthSession().catch(() => {});
   _cachedToken = null;
   setLocalStorageToken(null, 0);
   await setSecret({ gdriveAccessToken: "" });
@@ -2655,15 +2821,27 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
   container.className = "drive-import-container";
 
   if (!isConnected) {
+    const serverStatus = await getDriveOAuthServerStatus({ force: true });
     // 未接続画面
     container.innerHTML = `
-      <div style="font-size: 13px; color: var(--fg-muted); line-height: 1.6; margin-bottom: 16px;">
-        Google Drive 内の音源（MP3, M4A, FLAC 等）をライブラリに追加して再生できます。<br/>
-        以下のいずれかの方法で接続してください。
+      <div style="font-size: 13px; color: var(--fg-muted); line-height: 1.6; margin-bottom: 14px;">
+        Google Drive 内の音源（MP3, M4A, FLAC 等）をライブラリに追加して再生できます。
       </div>
 
+      ${serverStatus.configured ? `
+      <div style="background: var(--accent-soft); padding: 12px; border-radius: 10px; margin-bottom: 14px; border: 1px solid var(--accent);">
+        <h4 style="margin: 0 0 6px 0; font-size: 14px; color: var(--accent);">おすすめ: 自動更新ログイン (毎回ログイン不要)</h4>
+        <div style="font-size: 11px; color: var(--fg); margin-bottom: 10px; line-height: 1.5;">
+          1回ログインするだけで、更新トークンを暗号化 Cookie に安全に保存し、期限切れ前に裏で自動更新し続けます。
+        </div>
+        <button class="btn primary" id="btn-drive-persistent-login" style="width: 100%; font-weight: 700;">
+          🔒 Google で永続ログイン (自動更新 ON)
+        </button>
+      </div>
+      ` : ""}
+
       <div style="background: var(--bg-elev); padding: 12px; border-radius: 8px; margin-bottom: 16px; border: 1px solid var(--border);">
-        <h4 style="margin: 0 0 8px 0; font-size: 14px;">方法 1: Google アカウントでログイン (OAuth)</h4>
+        <h4 style="margin: 0 0 8px 0; font-size: 14px;">${serverStatus.configured ? "代替 1" : "方法 1"}: Google アカウントでログイン (OAuth)</h4>
         <div class="modal-row" style="margin-bottom: 8px;">
           <label for="drive-client-id" style="font-size: 12px;">Google Cloud Client ID</label>
           <input type="text" id="drive-client-id" value="${escapeAttr(pub.gdriveClientId || "")}" placeholder="例: 123456789-xxx.apps.googleusercontent.com" style="font-size: 12px;" />
@@ -2695,6 +2873,16 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       body: container,
       actions: [{ label: "閉じる", onClick: () => {} }],
     });
+
+    // おすすめ: 永続ログイン (Vercel /api/drive-oauth)
+    const persistentBtn = container.querySelector("#btn-drive-persistent-login");
+    if (persistentBtn) {
+      persistentBtn.addEventListener("click", () => {
+        persistentBtn.disabled = true;
+        persistentBtn.textContent = "Google 認証画面へ移動中…";
+        startDrivePersistentOAuth(window.location.hash || "#/library");
+      });
+    }
 
     // 方法1 ハンドラ
     const gisBtn = container.querySelector("#btn-drive-gis-login");

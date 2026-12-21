@@ -71,6 +71,34 @@ async function chooseInitialRoute() {
 }
 
 async function main() {
+  // ★ 永続 OAuth (/api/drive-oauth) コールバック回収 (URL にトークンを載せない安全方式)
+  if (typeof window !== "undefined" && window.location.search) {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const oauthResult = sp.get("drive_oauth");
+      const oauthError = sp.get("drive_oauth_error");
+      if (oauthResult === "connected" || oauthError) {
+        const cleanUrl = `${window.location.pathname}${window.location.hash || "#/library"}`;
+        window.history.replaceState(null, "", cleanUrl);
+        if (oauthResult === "connected") {
+          const { refreshDriveTokenViaServer } = await import("./gdrive/drive-service.js");
+          const fresh = await refreshDriveTokenViaServer();
+          const { toast } = await import("./ui/components.js");
+          if (fresh) {
+            toast("🔒 Google Drive に永続接続しました（以後、裏で自動更新されます）", "ok");
+          } else {
+            toast("Google Drive 認証が完了しましたが、トークン取得に失敗しました", "warn");
+          }
+        } else if (oauthError) {
+          const { toast } = await import("./ui/components.js");
+          toast(`Google Drive 永続ログインに失敗しました (${oauthError})`, "err");
+        }
+      }
+    } catch (e) {
+      console.warn("[app] 永続 OAuth コールバック処理失敗:", e);
+    }
+  }
+
   // ★ Google OAuth リダイレクト (access_token) の自動回収（CSRF 対策: state ナンス必須検証）
   if (typeof window !== "undefined" && window.location.hash && window.location.hash.includes("access_token=")) {
     try {
@@ -466,6 +494,11 @@ async function main() {
 
   // PC / iPad 外付けキーボード向けショートカット (UI 層のみ・再生エンジン非改変)
   installKeyboardShortcuts();
+
+  // Google Drive 永続 OAuth 自動更新モニター（裏で期限切れ前に自動更新・再生/スクロブル非接触）
+  import("./gdrive/drive-service.js")
+    .then((m) => { if (m && typeof m.startDriveAutoRefreshMonitor === "function") m.startDriveAutoRefreshMonitor(); })
+    .catch(() => {});
 }
 
 function installKeyboardShortcuts() {
