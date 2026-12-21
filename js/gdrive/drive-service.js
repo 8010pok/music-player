@@ -1007,8 +1007,15 @@ export async function listDriveItems({ folderId = "root", query = "", pageToken 
   }
 
   const data = await res.json();
+  // Google Drive API の `name contains '.mp3'` は部分一致のため、
+  // `song.mp3.json` や `cover.flac.jpeg` 等の非音声ファイルが混入し得る。
+  // フォルダまたは確認済み音声ファイルのみに厳密フィルタリングして返す。
+  const rawFiles = Array.isArray(data.files) ? data.files : [];
+  const filteredFiles = rawFiles.filter(
+    (f) => f && (f.mimeType === "application/vnd.google-apps.folder" || isSupportedDriveAudioFile(f))
+  );
   return {
-    files: data.files || [],
+    files: filteredFiles,
     nextPageToken: data.nextPageToken || null,
   };
 }
@@ -1040,11 +1047,24 @@ export function getFileExtension(filename) {
 export function isSupportedDriveAudioFile(file) {
   if (!file || typeof file !== "object") return false;
   if (file.mimeType === "application/vnd.google-apps.folder") return false;
+  const mime = typeof file.mimeType === "string" ? file.mimeType.toLowerCase().trim() : "";
+  // 画像・JSON・テキスト・PDF・アーカイブ等の明らかな非音声 MIME は拡張子に関わらず即除外
+  if (
+    mime.startsWith("image/") ||
+    mime.startsWith("text/") ||
+    mime === "application/json" ||
+    mime === "application/pdf" ||
+    mime === "application/zip" ||
+    mime === "application/x-zip-compressed" ||
+    mime.startsWith("application/vnd.google-apps.")
+  ) {
+    return false;
+  }
   const ext = getFileExtension(file.name);
   const hasSupportedExt = CONFIRMED_AUDIO_EXTENSIONS.includes(ext);
 
   // 1. application/octet-stream: 音声拡張子を持つ場合のみ許可
-  if (file.mimeType === "application/octet-stream") {
+  if (mime === "application/octet-stream") {
     return hasSupportedExt;
   }
 
@@ -1054,7 +1074,7 @@ export function isSupportedDriveAudioFile(file) {
   }
 
   // 3. MIME タイプが audio/ で始まる場合
-  if (file.mimeType && typeof file.mimeType === "string" && file.mimeType.startsWith("audio/")) {
+  if (mime && mime.startsWith("audio/")) {
     // 明示的に非対応/未確認拡張子が付与されている場合は除外
     if (ext && !hasSupportedExt) {
       return false;
@@ -3082,7 +3102,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         primary: true,
         onClick: async () => {
           const selectedFiles = displayedItems.filter(
-            (it) => it.mimeType !== "application/vnd.google-apps.folder" && selectedFileIds.has(it.id)
+            (it) => isSupportedDriveAudioFile(it) && selectedFileIds.has(it.id)
           );
 
           if (selectedFiles.length === 0) {
@@ -3425,7 +3445,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       displayedItems = displayedItems.concat(items);
     }
 
-    const allAudioFiles = displayedItems.filter((it) => it.mimeType !== "application/vnd.google-apps.folder");
+    const allAudioFiles = displayedItems.filter((it) => isSupportedDriveAudioFile(it));
     const folders = displayedItems.filter((it) => it.mimeType === "application/vnd.google-apps.folder");
     const unaddedCount = allAudioFiles.filter((af) => !existingTrackIds.has(trackIdFromDriveFileId(af.id))).length;
 

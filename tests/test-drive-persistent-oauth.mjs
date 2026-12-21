@@ -141,8 +141,11 @@ await asyncTest("DELETE で Cookie が確実に破棄される", async () => {
   ok(sc.includes("Max-Age=0"));
 });
 
-await asyncTest("drive-service.js と app.js に永続 OAuth 自動更新が正しく結線されている", async () => {
+await asyncTest("drive-service.js: .json や .jpeg (.mp3.json / .flac.jpeg 含む) が音声対象から完全に除外される", async () => {
   const ds = fs.readFileSync(path.join(ROOT, "js/gdrive/drive-service.js"), "utf8");
+  ok(ds.includes('mime.startsWith("image/")'));
+  ok(ds.includes('mime === "application/json"'));
+  ok(ds.includes("isSupportedDriveAudioFile(f)"));
   ok(ds.includes("refreshDriveTokenViaServer"));
   ok(ds.includes("startDriveAutoRefreshMonitor"));
   ok(ds.includes("btn-drive-persistent-login"));
