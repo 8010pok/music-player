@@ -2133,7 +2133,7 @@ test("実機採取用診断情報 (generatePlaybackDiagnostics) の安全性検�
 
   // 必須キーの存在確認
   strictEqual(typeof diag.appVersion, "string", "appVersion が文字列であること");
-  ok(diag.appVersion.startsWith("1.13."), "appVersion が 1.13.x であること");
+  ok(diag.appVersion.startsWith("1.15."), "appVersion が 1.15.x であること");
   strictEqual(diag.trackExtension, "flac", "拡張子が抽出されていること");
   strictEqual(diag.isDriveTrack, true, "isDriveTrack が true");
   strictEqual(diag.hasDriveFileId, true, "hasDriveFileId が true (存在有無のフラグ)");

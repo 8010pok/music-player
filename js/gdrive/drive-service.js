@@ -2758,13 +2758,25 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
   }
 
   // 接続済み画面：フォルダ階層ナビゲーション & 一括追加
-  let currentFolderId = "root";
-  let currentFolderName = "マイドライブ";
+  const LAST_DRIVE_CRUMBS_KEY = "music_player_drive_last_crumbs";
   let breadcrumbs = [{ id: "root", name: "マイドライブ" }];
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(LAST_DRIVE_CRUMBS_KEY) || "null");
+    if (Array.isArray(saved) && saved.length > 0 && saved[0]?.id === "root") {
+      breadcrumbs = saved.filter((b) => b && typeof b.id === "string" && typeof b.name === "string");
+    }
+  } catch {}
+  let currentFolderId = breadcrumbs[breadcrumbs.length - 1]?.id || "root";
+  let currentFolderName = breadcrumbs[breadcrumbs.length - 1]?.name || "マイドライブ";
+  const saveLastBreadcrumbs = () => {
+    try { sessionStorage.setItem(LAST_DRIVE_CRUMBS_KEY, JSON.stringify(breadcrumbs)); } catch {}
+  };
   let currentSearch = "";
   let displayedItems = [];
   let selectedFileIds = new Set();
   let currentNextPageToken = null;
+  let onlyUnadded = false;
+  let driveSortMode = "name-asc";
   let existingTrackIds = new Set();
   try {
     const existing = await getAllTracks();
@@ -2775,74 +2787,89 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
   const emailDisplay = accountLabel ? ` (${escapeHtml(accountLabel)})` : "";
 
   const targetBannerHtml = (importTarget && importTarget.album)
-    ? `<div style="background: rgba(70, 79, 235, 0.08); border: 1px solid rgba(70, 79, 235, 0.25); border-radius: 6px; padding: 6px 10px; font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-        <div>
-          <span style="font-weight: 600; color: var(--accent);">追加先アルバム:</span>
-          <span style="margin-left: 4px; font-weight: 500;">${escapeHtml(importTarget.album)}</span>
-          ${importTarget.albumArtist ? `<span style="color: var(--fg-muted); font-size: 11px; margin-left: 4px;">(${escapeHtml(importTarget.albumArtist)})</span>` : ""}
-        </div>
+    ? `<div class="drive-target-banner">
+        <span class="drive-target-label">💿 追加先アルバム:</span>
+        <span class="drive-target-name">${escapeHtml(importTarget.album)}</span>
+        ${importTarget.albumArtist ? `<span class="drive-target-artist">(${escapeHtml(importTarget.albumArtist)})</span>` : ""}
       </div>`
     : "";
 
   container.innerHTML = `
-    <div style="display: flex; flex-direction: column; gap: 8px;">
-      <!-- 接続ヘッダー -->
-      <div style="display: flex; justify-content: space-between; align-items: center; font-size: 12px; flex-wrap: wrap; gap: 6px;">
-        <div id="drive-modal-account-status">
-          <span style="color: var(--success); font-weight: bold;">● 接続中</span><span id="drive-modal-account-label">${emailDisplay}</span>
+    <div class="drive-import-shell">
+      <!-- コンパクト接続ヘッダー -->
+      <div class="drive-top-bar">
+        <div id="drive-modal-account-status" class="drive-account-pill">
+          <span class="drive-status-dot">●</span>
+          <span class="drive-status-text">接続中</span>
+          <span id="drive-modal-account-label" class="drive-account-email">${emailDisplay}</span>
         </div>
-        <div style="display: flex; gap: 6px; align-items: center;">
-          <button class="btn" id="btn-drive-switch-account" style="padding: 2px 8px; font-size: 11px;">🔄 アカウントを選び直す</button>
-          <button class="btn danger" id="btn-drive-disconnect" style="padding: 2px 8px; font-size: 11px;">Drive連携を解除</button>
+        <div class="drive-top-actions">
+          <button type="button" class="btn drive-chip-btn" id="btn-drive-opts-toggle" aria-expanded="false" aria-controls="drive-opts-panel" title="ノーマライズ・キャッシュ設定">⚙ オプション</button>
+          <button type="button" class="btn drive-chip-btn" id="btn-drive-switch-account" title="アカウントを選び直す">🔄 切替</button>
+          <button type="button" class="btn danger drive-chip-btn" id="btn-drive-disconnect" title="Google Drive 連携を解除">解除</button>
         </div>
+      </div>
+
+      <!-- 折りたたみ式オプション -->
+      <div id="drive-opts-panel" class="drive-opts-panel" hidden>
+        <label class="drive-opt-check">
+          <input type="checkbox" id="chk-drive-normalize" />
+          <span title="インポート時に音量を基準曲（または標準音量）に合わせて自動調整します">🔊 音量ノーマライズ</span>
+        </label>
+        <label class="drive-opt-check">
+          <input type="checkbox" id="chk-drive-cache-now" />
+          <span title="チェックを外すと本体ストレージを消費せず、再生時に直接ストリーミングします">💾 即時キャッシュ (OFFで容量0)</span>
+        </label>
       </div>
 
       ${targetBannerHtml}
 
-      <!-- 検索バー -->
-      <div style="display: flex; gap: 6px;">
-        <input type="search" id="drive-search-input" placeholder="Google Drive 内を検索 (曲名・フォルダ名)…" style="flex: 1; font-size: 12px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg);" />
-        <button class="btn" id="btn-drive-search" style="padding: 6px 12px; font-size: 12px;">検索</button>
+      <!-- 検索バー (クリアボタン付き) -->
+      <div class="drive-search-row">
+        <div class="search-input-wrap">
+          <input type="search" id="drive-search-input" placeholder="Google Drive 内を検索 (曲名・フォルダ名)…" autocomplete="off" />
+          <button type="button" class="search-clear-btn" id="btn-drive-search-clear" aria-label="検索をクリア" hidden>✕</button>
+        </div>
+        <button type="button" class="btn primary drive-search-btn" id="btn-drive-search">検索</button>
       </div>
 
-      <!-- ナビゲーション（戻るボタン & パンくずリスト） -->
-      <div style="display: flex; align-items: center; gap: 6px;">
-        <button class="btn" id="btn-drive-back" style="padding: 4px 10px; font-size: 11px; white-space: nowrap;" title="上の階層へ戻る" disabled>
-          ◀ 戻る
-        </button>
-        <div id="drive-breadcrumbs" style="flex: 1; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 11px; padding: 4px 8px; background: var(--bg-elev); border-radius: 6px; border: 1px solid var(--border); min-height: 28px;"></div>
+      <!-- ナビゲーション (戻る + パンくず) -->
+      <div class="drive-nav-row">
+        <button type="button" class="btn drive-back-btn" id="btn-drive-back" title="上の階層へ戻る" disabled>◀ 戻る</button>
+        <div id="drive-breadcrumbs" class="drive-breadcrumbs"></div>
       </div>
 
-      <!-- アクションバー -->
-      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
-        <div style="display: flex; gap: 6px; align-items: center;">
-          <button class="btn primary" id="btn-drive-import-folder" style="padding: 4px 10px; font-size: 11px; white-space: nowrap;" title="現在のフォルダ内（サブフォルダ含む）の全音源を一括追加">
-            📂 このフォルダの曲を全追加
-          </button>
-          <button class="btn" id="btn-drive-select-all" style="padding: 4px 8px; font-size: 11px;">全選択</button>
-          <button class="btn" id="btn-drive-unselect-all" style="padding: 4px 8px; font-size: 11px;">全解除</button>
+      <!-- フィルタ・並び替え・選択アクションバー -->
+      <div class="drive-toolbar-row">
+        <div class="drive-toolbar-group">
+          <button type="button" class="btn primary drive-action-pill" id="btn-drive-import-folder" title="現在のフォルダ内（サブフォルダ含む）の全音源を一括追加">📂 フォルダ全追加</button>
+          <button type="button" class="btn drive-action-pill" id="btn-drive-only-new" aria-pressed="false" title="まだライブラリに追加していない曲だけを表示">✨ 未追加のみ</button>
+          <button type="button" class="btn drive-action-pill" id="btn-drive-select-new" title="表示中の未追加曲をすべて選択">未追加を選択</button>
         </div>
-        <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
-          <label style="display: flex; align-items: center; gap: 4px; font-size: 11px; cursor: pointer; user-select: none;">
-            <input type="checkbox" id="chk-drive-normalize" />
-            <span title="インポート時に音量を基準曲（または標準音量）に合わせて自動調整します">🔊 音量ノーマライズ</span>
-          </label>
-          <label style="display: flex; align-items: center; gap: 4px; font-size: 11px; cursor: pointer; user-select: none;">
-            <input type="checkbox" id="chk-drive-cache-now" />
-            <span title="チェックを外すと本体ストレージを消費せず、再生時に直接ストリーミングします">即時キャッシュ (OFFで容量0)</span>
-          </label>
+        <div class="drive-toolbar-group">
+          <button type="button" class="btn drive-action-pill" id="btn-drive-select-all">全選択</button>
+          <button type="button" class="btn drive-action-pill" id="btn-drive-unselect-all">解除</button>
+          <select id="drive-sort-select" class="compact-select" aria-label="並び順">
+            <option value="name-asc" selected>名前順 (A→Z)</option>
+            <option value="name-desc">名前順 (Z→A)</option>
+            <option value="size-desc">サイズ大きい順</option>
+          </select>
         </div>
       </div>
+
+      <!-- 件数サマリーバー -->
+      <div id="drive-summary-bar" class="drive-summary-bar"></div>
 
       <!-- アイテム一覧領域 -->
-      <div id="drive-file-list" style="max-height: 360px; min-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elev); padding: 4px;">
-        <div style="padding: 30px; text-align: center; color: var(--fg-muted); font-size: 12px;">
-          読み込み中…
-        </div>
+      <div id="drive-file-list" class="drive-file-list">
+        <div class="drive-list-empty">読み込み中…</div>
       </div>
 
-      <!-- 進捗表示 -->
-      <div id="drive-import-progress" style="font-size: 12px; color: var(--accent); font-weight: 500; display: none; padding: 4px 0;"></div>
+      <!-- 進捗表示 (プログレスバー付き) -->
+      <div id="drive-import-progress" class="drive-import-progress" style="display: none;">
+        <div id="drive-progress-text" class="drive-progress-text"></div>
+        <div class="drive-progress-track"><div id="drive-progress-fill" class="drive-progress-fill"></div></div>
+      </div>
     </div>
   `;
 
@@ -2867,8 +2894,18 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
           const normalizeNow = !!container.querySelector("#chk-drive-normalize")?.checked;
           const cacheNow = normalizeNow || !!container.querySelector("#chk-drive-cache-now")?.checked;
           const progressEl = container.querySelector("#drive-import-progress");
-          progressEl.style.display = "block";
-          progressEl.textContent = `追加中 0 / ${selectedFiles.length}…`;
+          const setProgressUI = (text, pct = null) => {
+            if (!progressEl) return;
+            progressEl.style.display = "block";
+            const txtEl = progressEl.querySelector("#drive-progress-text");
+            const fillEl = progressEl.querySelector("#drive-progress-fill");
+            if (txtEl) txtEl.textContent = text;
+            else progressEl.textContent = text;
+            if (fillEl && typeof pct === "number") {
+              fillEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+            }
+          };
+          setProgressUI(`追加中 0 / ${selectedFiles.length}…`, 0);
 
           const importBtn = document.querySelector(".modal-actions .btn.primary");
           if (importBtn) {
@@ -2883,7 +2920,8 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
               defaultAlbumName: currentFolderName,
               importTarget,
               onProgress: (cur, tot, file) => {
-                progressEl.textContent = `追加中 ${cur} / ${tot}: ${escapeHtml(file.name)}…`;
+                const pct = tot > 0 ? Math.round((cur / tot) * 100) : 0;
+                setProgressUI(`追加中 ${cur} / ${tot}: ${file.name}…`, pct);
               },
             });
 
@@ -2923,9 +2961,12 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
             renderItems(displayedItems, false);
             updateCount();
             if (typeof onImported === "function") onImported(importRes);
-            progressEl.textContent = totalFailed > 0
-              ? `⚠️ ${totalSuccess} 件を追加/更新、${totalFailed} 件失敗しました。続けて別のフォルダや曲もインポートできます`
-              : `✅ ${totalSuccess} 件を追加/更新しました！続けて別のフォルダや曲もインポートできます`;
+            setProgressUI(
+              totalFailed > 0
+                ? `⚠️ ${totalSuccess} 件を追加/更新、${totalFailed} 件失敗しました。続けて別のフォルダや曲もインポートできます`
+                : `✅ ${totalSuccess} 件を追加/更新しました！続けて別のフォルダや曲もインポートできます`,
+              100
+            );
           } catch (err) {
             toast(`インポート中にエラーが発生しました: ${err.message}`, "err");
             progressEl.style.display = "none";
@@ -2942,15 +2983,37 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
     ],
   });
 
+  // モーダルボックスを広め表示にする（見やすさ向上）
+  const parentModalBox = container.closest && container.closest(".modal, .modal-box, .modal-card");
+  if (parentModalBox) parentModalBox.classList.add("modal-wide-drive");
+
   const fileListEl = container.querySelector("#drive-file-list");
+  const summaryBarEl = container.querySelector("#drive-summary-bar");
+  const optsToggleBtn = container.querySelector("#btn-drive-opts-toggle");
+  const optsPanel = container.querySelector("#drive-opts-panel");
   const chkNormalize = container.querySelector("#chk-drive-normalize");
   const chkCache = container.querySelector("#chk-drive-cache-now");
+  const syncOptsBadge = () => {
+    if (!optsToggleBtn) return;
+    const activeCount = (chkNormalize?.checked ? 1 : 0) + (chkCache?.checked ? 1 : 0);
+    optsToggleBtn.textContent = activeCount > 0 ? `⚙ オプション (${activeCount})` : "⚙ オプション";
+    optsToggleBtn.classList.toggle("is-active", activeCount > 0);
+  };
+  if (optsToggleBtn && optsPanel) {
+    optsToggleBtn.addEventListener("click", () => {
+      const nextHidden = !optsPanel.hidden;
+      optsPanel.hidden = nextHidden;
+      optsToggleBtn.setAttribute("aria-expanded", String(!nextHidden));
+    });
+  }
   if (chkNormalize && chkCache) {
     chkNormalize.addEventListener("change", () => {
       if (chkNormalize.checked) {
         chkCache.checked = true;
       }
+      syncOptsBadge();
     });
+    chkCache.addEventListener("change", syncOptsBadge);
   }
 
   // カウント更新
@@ -2993,6 +3056,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         const parent = breadcrumbs[breadcrumbs.length - 1];
         currentFolderId = parent.id;
         currentFolderName = parent.name;
+        saveLastBreadcrumbs();
         loadFolder(currentFolderId, false);
       }
     });
@@ -3036,6 +3100,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         breadcrumbs = breadcrumbs.slice(0, idx + 1);
         currentFolderId = target.id;
         currentFolderName = target.name;
+        saveLastBreadcrumbs();
         loadFolder(currentFolderId, false);
       });
     });
@@ -3044,15 +3109,25 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
   // フォルダ内の曲を一括追加ハンドラ
   const handleImportFolder = async (folderId, folderName) => {
     const progressEl = container.querySelector("#drive-import-progress");
-    progressEl.style.display = "block";
-    progressEl.textContent = `フォルダ「${folderName}」を探索中…`;
+    const setFolderProgress = (text, pct = null) => {
+      if (!progressEl) return;
+      progressEl.style.display = "block";
+      const txtEl = progressEl.querySelector("#drive-progress-text");
+      const fillEl = progressEl.querySelector("#drive-progress-fill");
+      if (txtEl) txtEl.textContent = text;
+      else progressEl.textContent = text;
+      if (fillEl && typeof pct === "number") {
+        fillEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+      }
+    };
+    setFolderProgress(`フォルダ「${folderName}」を探索中…`, 5);
 
     const folderBtn = container.querySelector("#btn-drive-import-folder");
     if (folderBtn) folderBtn.disabled = true;
 
     try {
       const folderRes = await fetchFolderAudioFilesRecursive(folderId, {
-        onProgress: (msg) => { progressEl.textContent = msg; },
+        onProgress: (msg) => { setFolderProgress(msg, 15); },
       });
 
       // 1. 中断時の処理（エラーとみなさずキャンセルとして扱う）
@@ -3088,7 +3163,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
 
       const normalizeNow = !!container.querySelector("#chk-drive-normalize")?.checked;
       const cacheNow = normalizeNow || !!container.querySelector("#chk-drive-cache-now")?.checked;
-      progressEl.textContent = `追加中 0 / ${audioFiles.length}…`;
+      setFolderProgress(`追加中 0 / ${audioFiles.length}…`, 20);
 
       const importRes = await importDriveFilesToLibrary(audioFiles, {
         cacheBlobs: cacheNow,
@@ -3096,7 +3171,8 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         defaultAlbumName: folderName,
         importTarget,
         onProgress: (cur, tot, file) => {
-          progressEl.textContent = `追加中 ${cur} / ${tot}: ${escapeHtml(file.name)}…`;
+          const pct = tot > 0 ? Math.round(20 + (cur / tot) * 80) : 50;
+          setFolderProgress(`追加中 ${cur} / ${tot}: ${file.name}…`, pct);
         },
       });
 
@@ -3150,74 +3226,103 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       displayedItems = displayedItems.concat(items);
     }
 
-    const audioFiles = displayedItems.filter((it) => it.mimeType !== "application/vnd.google-apps.folder");
+    const allAudioFiles = displayedItems.filter((it) => it.mimeType !== "application/vnd.google-apps.folder");
     const folders = displayedItems.filter((it) => it.mimeType === "application/vnd.google-apps.folder");
+    const unaddedCount = allAudioFiles.filter((af) => !existingTrackIds.has(trackIdFromDriveFileId(af.id))).length;
+
+    // 並び替え
+    const sortFn = (a, b) => {
+      if (driveSortMode === "name-desc") return (b.name || "").localeCompare(a.name || "", "ja");
+      if (driveSortMode === "size-desc") return (parseInt(b.size, 10) || 0) - (parseInt(a.size, 10) || 0);
+      return (a.name || "").localeCompare(b.name || "", "ja");
+    };
+    const sortedFolders = folders.slice().sort((a, b) => (a.name || "").localeCompare(b.name || "", "ja"));
+    const visibleAudioFiles = (onlyUnadded
+      ? allAudioFiles.filter((af) => !existingTrackIds.has(trackIdFromDriveFileId(af.id)))
+      : allAudioFiles
+    ).slice().sort(sortFn);
+
+    // サマリーバー更新
+    if (summaryBarEl) {
+      const parts = [];
+      if (folders.length > 0) parts.push(`📁 ${folders.length} フォルダ`);
+      parts.push(`🎵 ${allAudioFiles.length} 曲`);
+      if (allAudioFiles.length > 0) {
+        parts.push(unaddedCount > 0 ? `未追加 ${unaddedCount} 曲` : "すべて追加済み");
+      }
+      summaryBarEl.textContent = parts.join(" ・ ");
+    }
 
     let html = "";
 
     // 上の階層へ戻るボタン (ルート以外かつ検索中ではない場合)
     if (currentFolderId !== "root" && !currentSearch && !isAppend) {
       html += `
-        <div class="drive-go-up" style="display:flex; align-items:center; gap:8px; padding:8px 10px; border-radius:6px; cursor:pointer; background:rgba(10,132,255,0.08); margin-bottom:4px; font-size:12px; color:var(--accent); font-weight:600;">
-          <span>⬆</span><span>[上のフォルダへ戻る]</span>
+        <div class="drive-go-up">
+          <span>⬆</span><span>上のフォルダへ戻る</span>
         </div>
       `;
     }
 
-    if (displayedItems.length === 0) {
-      html += `<div style="padding:28px 16px; text-align:center; color:var(--fg-muted); font-size:12px;">このフォルダには音源やフォルダがありません</div>`;
+    if (sortedFolders.length === 0 && visibleAudioFiles.length === 0) {
+      html += `<div class="drive-list-empty">${onlyUnadded && allAudioFiles.length > 0 ? "このフォルダの曲はすべて追加済みです ✨" : "このフォルダには音源やフォルダがありません"}</div>`;
     } else {
-      // フォルダ一覧
-      for (const f of folders) {
-        html += `
-          <div class="drive-folder-row" data-folder-id="${escapeAttr(f.id)}" data-folder-name="${escapeAttr(f.name)}" style="display:flex; align-items:center; justify-content:space-between; padding:8px 10px; border-radius:6px; margin-bottom:3px; background:rgba(255,255,255,0.03); border-bottom:1px solid var(--border); cursor:pointer;">
-            <div class="drive-folder-click" style="display:flex; align-items:center; gap:10px; flex:1; min-width:0;">
-              <span style="font-size:18px; line-height:1;">📁</span>
-              <div style="flex:1; min-width:0;">
-                <div style="font-weight:600; font-size:13px; color:var(--fg); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(f.name)}</div>
-                <div style="font-size:10px; color:var(--fg-muted);">フォルダ (タップして開く)</div>
+      // フォルダ一覧セクション
+      if (sortedFolders.length > 0) {
+        html += `<div class="drive-section-divider">フォルダ (${sortedFolders.length})</div>`;
+        for (const f of sortedFolders) {
+          html += `
+            <div class="drive-folder-row" data-folder-id="${escapeAttr(f.id)}" data-folder-name="${escapeAttr(f.name)}">
+              <div class="drive-folder-click">
+                <span class="drive-folder-icon" aria-hidden="true">📁</span>
+                <div class="drive-row-text">
+                  <div class="drive-row-title">${escapeHtml(f.name)}</div>
+                  <div class="drive-row-sub">タップして開く</div>
+                </div>
               </div>
+              <button type="button" class="btn btn-add-folder-quick" data-folder-id="${escapeAttr(f.id)}" data-folder-name="${escapeAttr(f.name)}" title="このフォルダ内の曲を一括追加">
+                ⚡ 一括追加
+              </button>
             </div>
-            <button class="btn btn-add-folder-quick" data-folder-id="${escapeAttr(f.id)}" data-folder-name="${escapeAttr(f.name)}" style="padding:4px 8px; font-size:11px; white-space:nowrap; margin-left:8px;" title="このフォルダ内の曲を一括追加">
-              ⚡ 一括追加
-            </button>
-          </div>
-        `;
+          `;
+        }
       }
 
-      // 音源ファイル一覧
-      for (let i = 0; i < audioFiles.length; i++) {
-        const af = audioFiles[i];
-        const trackId = trackIdFromDriveFileId(af.id);
-        const isAlreadyAdded = existingTrackIds.has(trackId);
-        const sizeStr = af.size ? `${(parseInt(af.size, 10) / 1024 / 1024).toFixed(1)} MB` : "";
-        const extMatch = af.name.match(/\.([a-zA-Z0-9]+)$/);
-        const extStr = extMatch ? extMatch[1].toUpperCase() : "AUDIO";
-        const isChecked = selectedFileIds.has(af.id);
+      // 音源ファイル一覧セクション
+      if (visibleAudioFiles.length > 0) {
+        html += `<div class="drive-section-divider">音源ファイル (${visibleAudioFiles.length}${onlyUnadded ? " / 未追加のみ" : ""})</div>`;
+        for (let i = 0; i < visibleAudioFiles.length; i++) {
+          const af = visibleAudioFiles[i];
+          const trackId = trackIdFromDriveFileId(af.id);
+          const isAlreadyAdded = existingTrackIds.has(trackId);
+          const sizeStr = af.size ? `${(parseInt(af.size, 10) / 1024 / 1024).toFixed(1)} MB` : "";
+          const extMatch = af.name.match(/\.([a-zA-Z0-9]+)$/);
+          const extStr = extMatch ? extMatch[1].toUpperCase() : "AUDIO";
+          const isLossless = extStr === "FLAC" || extStr === "WAV" || extStr === "ALAC";
+          const isChecked = selectedFileIds.has(af.id);
 
-        html += `
-          <label class="drive-file-row" style="display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:6px; margin-bottom:3px; cursor:pointer; border-bottom:1px solid var(--border); font-size:12px;">
-            <input type="checkbox" class="drive-file-chk" data-file-id="${escapeAttr(af.id)}" ${isChecked ? "checked" : ""} style="width:18px; height:18px; cursor:pointer; flex-shrink:0;" />
-            <div style="flex:1; min-width:0;">
-              <div style="font-weight:500; color:var(--fg); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-                ${escapeHtml(af.name)}
+          html += `
+            <label class="drive-file-row ${isAlreadyAdded ? "is-added" : ""} ${isChecked ? "is-selected" : ""}">
+              <input type="checkbox" class="drive-file-chk" data-file-id="${escapeAttr(af.id)}" ${isChecked ? "checked" : ""} />
+              <div class="drive-row-text">
+                <div class="drive-row-title">${escapeHtml(af.name)}</div>
+                <div class="drive-row-meta">
+                  <span class="drive-ext-badge ${isLossless ? "is-lossless" : ""}">${extStr}</span>
+                  ${sizeStr ? `<span class="drive-size-text">${sizeStr}</span>` : ""}
+                  ${isAlreadyAdded ? `<span class="drive-added-badge">✓ 追加済</span>` : `<span class="drive-new-badge">NEW</span>`}
+                </div>
               </div>
-              <div style="font-size:10px; color:var(--fg-muted); display:flex; gap:6px; align-items:center; margin-top:2px;">
-                <span style="padding:1px 4px; border-radius:3px; background:rgba(255,255,255,0.08); font-weight:600; font-size:9px;">${extStr}</span>
-                <span>${sizeStr}</span>
-                ${isAlreadyAdded ? `<span style="color:var(--accent); font-weight:600;">✓ 追加済み</span>` : ""}
-              </div>
-            </div>
-          </label>
-        `;
+            </label>
+          `;
+        }
       }
     }
 
     // さらに読み込むボタン
     if (currentNextPageToken) {
       html += `
-        <div style="padding:10px 4px; text-align:center;">
-          <button class="btn" id="btn-drive-load-more" style="width:100%; font-size:12px; padding:8px;">
+        <div class="drive-load-more-wrap">
+          <button type="button" class="btn" id="btn-drive-load-more" style="width:100%; font-size:12px; padding:9px;">
             さらに読み込む (次の100件) ▼
           </button>
         </div>
@@ -3239,6 +3344,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         const parent = breadcrumbs[breadcrumbs.length - 1];
         currentFolderId = parent.id;
         currentFolderName = parent.name;
+        saveLastBreadcrumbs();
         loadFolder(currentFolderId, false);
       }
     });
@@ -3252,6 +3358,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         breadcrumbs.push({ id: folderId, name: folderName });
         currentFolderId = folderId;
         currentFolderName = folderName;
+        saveLastBreadcrumbs();
         loadFolder(folderId, false);
       });
     });
@@ -3268,13 +3375,15 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
 
     // 曲チェックボックス
     fileListEl.querySelectorAll(".drive-file-chk").forEach((chk) => {
-      chk.addEventListener("change", (e) => {
+      chk.addEventListener("change", () => {
         const fileId = chk.dataset.fileId;
+        const row = chk.closest(".drive-file-row");
         if (chk.checked) {
           selectedFileIds.add(fileId);
         } else {
           selectedFileIds.delete(fileId);
         }
+        if (row) row.classList.toggle("is-selected", chk.checked);
         updateCount();
       });
     });
@@ -3379,13 +3488,18 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
     fileListEl.querySelector("#btn-drive-retry")?.addEventListener("click", onRetry);
   };
 
-  // 初期読み込み (マイドライブ)
-  loadFolder("root", false);
+  // 初期読み込み（前回開いていたフォルダを復元、失敗時はマイドライブへ）
+  loadFolder(currentFolderId, false);
 
-  // 検索ハンドラ
+  // 検索ハンドラ & クリアボタン
   const searchInput = container.querySelector("#drive-search-input");
+  const searchClearBtn = container.querySelector("#btn-drive-search-clear");
+  const syncSearchClear = () => {
+    if (searchClearBtn) searchClearBtn.hidden = !(searchInput && searchInput.value);
+  };
   const doSearch = () => {
     const q = searchInput.value.trim();
+    syncSearchClear();
     if (q) {
       currentSearch = q;
       searchDrive(q, false);
@@ -3395,8 +3509,48 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
     }
   };
   container.querySelector("#btn-drive-search").addEventListener("click", doSearch);
+  searchInput.addEventListener("input", syncSearchClear);
   searchInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") doSearch();
+  });
+  if (searchClearBtn) {
+    searchClearBtn.addEventListener("click", () => {
+      searchInput.value = "";
+      syncSearchClear();
+      currentSearch = "";
+      loadFolder(currentFolderId, false);
+      searchInput.focus();
+    });
+  }
+
+  // 「未追加のみ」フィルタ切替
+  const onlyNewBtn = container.querySelector("#btn-drive-only-new");
+  if (onlyNewBtn) {
+    onlyNewBtn.addEventListener("click", () => {
+      onlyUnadded = !onlyUnadded;
+      onlyNewBtn.setAttribute("aria-pressed", String(onlyUnadded));
+      onlyNewBtn.classList.toggle("is-active", onlyUnadded);
+      renderItems(displayedItems, false);
+    });
+  }
+
+  // 「未追加のみ全選択」
+  container.querySelector("#btn-drive-select-new")?.addEventListener("click", () => {
+    selectedFileIds.clear();
+    displayedItems.forEach((it) => {
+      if (it.mimeType !== "application/vnd.google-apps.folder") {
+        if (!existingTrackIds.has(trackIdFromDriveFileId(it.id))) {
+          selectedFileIds.add(it.id);
+        }
+      }
+    });
+    renderItems(displayedItems, false);
+  });
+
+  // 並び替え
+  container.querySelector("#drive-sort-select")?.addEventListener("change", (e) => {
+    driveSortMode = e.target.value || "name-asc";
+    renderItems(displayedItems, false);
   });
 
   // 現在フォルダ一括追加ボタン

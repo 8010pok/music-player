@@ -52,6 +52,15 @@ const ICONS = {
 // ことがあり、その間 onTimeUpdate 由来の値更新で seekBar 値が巻き戻る(UI ちらつき)。
 // updateUI は mount 外の関数のため module スコープに置く。pointerdown〜pointerup/change で制御。
 let isSeeking = false;
+const TIME_DISPLAY_MODE_KEY = "music_player_time_display_mode";
+function isTotalDurationMode() {
+  try { return localStorage.getItem(TIME_DISPLAY_MODE_KEY) === "total"; } catch { return false; }
+}
+function toggleDurationDisplayMode() {
+  const next = isTotalDurationMode() ? "remaining" : "total";
+  try { localStorage.setItem(TIME_DISPLAY_MODE_KEY, next); } catch {}
+  return next === "total";
+}
 
 /**
  * 下スワイプによるシート閉じる操作の設定定数
@@ -1096,19 +1105,83 @@ export async function mount(root) {
     const next = cur === "none" ? "all" : cur === "all" ? "one" : "none";
     setRepeatMode(next);
   });
-  refs.seekBar.addEventListener("input", () => {
+  const updateSeekFillAndPreview = (showTip) => {
+    const val = Number(refs.seekBar.value) || 0;
+    const pct = Math.max(0, Math.min(100, val / 10));
+    refs.seekBar.style.setProperty("--seek-pct", `${pct}%`);
     const dur = appState.get().duration || 0;
-    // duration 未確定(0)のときは比率計算が常に 0 になり、どこへドラッグしても曲頭へ
-    //   飛んでしまうため、シーク自体を抑止する(duration 確定後は通常どおり動作)。
+    if (showTip && dur > 0) {
+      const previewSec = (val * dur) / 1000;
+      refs.tCur.textContent = formatTime(previewSec);
+      if (refs.seekPreviewTip) {
+        refs.seekPreviewTip.textContent = formatTime(previewSec);
+        refs.seekPreviewTip.style.left = `${pct}%`;
+        refs.seekPreviewTip.hidden = false;
+      }
+    } else if (refs.seekPreviewTip) {
+      refs.seekPreviewTip.hidden = true;
+    }
+  };
+  // ドラッグ中 (input) はプレビュー表示のみ更新し、指を離した瞬間 (change) に1回だけ seekTo を実行する
+  // （Google Drive ストリーミングや iOS Safari で毎フレーム seekTo が連打され音切れ・再バッファリングする問題を防止）
+  refs.seekBar.addEventListener("input", () => {
+    isSeeking = true;
+    updateSeekFillAndPreview(true);
+  });
+  refs.seekBar.addEventListener("change", () => {
+    isSeeking = false;
+    updateSeekFillAndPreview(false);
+    const dur = appState.get().duration || 0;
     if (dur <= 0) return;
     seekTo((+refs.seekBar.value) * dur / 1000);
   });
-  // ドラッグ中は updateUI の seekBar 値上書きを抑止(タッチで activeElement に
-  // ならないケースの巻き戻り防止)。これらは root 再生成で破棄されるため明示解除不要。
   refs.seekBar.addEventListener("pointerdown", () => { isSeeking = true; });
-  refs.seekBar.addEventListener("pointerup", () => { isSeeking = false; });
-  refs.seekBar.addEventListener("pointercancel", () => { isSeeking = false; });
-  refs.seekBar.addEventListener("change", () => { isSeeking = false; });
+  refs.seekBar.addEventListener("pointerup", () => {
+    isSeeking = false;
+    if (refs.seekPreviewTip) refs.seekPreviewTip.hidden = true;
+  });
+  refs.seekBar.addEventListener("pointercancel", () => {
+    isSeeking = false;
+    if (refs.seekPreviewTip) refs.seekPreviewTip.hidden = true;
+  });
+  // 右側の時間表示タップで「残り時間 (-1:23)」⇔「合計時間 (3:45)」を切替
+  if (refs.tDur) {
+    refs.tDur.classList.add("is-clickable-time");
+    refs.tDur.setAttribute("role", "button");
+    refs.tDur.setAttribute("tabindex", "0");
+    refs.tDur.setAttribute("title", "タップで残り時間 / 合計時間を切替");
+    const onToggleTimeMode = () => {
+      toggleDurationDisplayMode();
+      updateUI(refs, appState.get());
+    };
+    refs.tDur.addEventListener("click", onToggleTimeMode);
+    refs.tDur.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggleTimeMode(); }
+    });
+  }
+  // 再生速度バッジ (1.00x 以外の時のみ表示・タップで 1.00x リセット)
+  const syncSpeedBadge = (rate) => {
+    if (!refs.speedBadge) return;
+    const r = Number(rate) || 1;
+    if (Math.abs(r - 1) >= 0.01) {
+      refs.speedBadge.textContent = `${r.toFixed(2).replace(/\.?0+$/, "")}x`;
+      refs.speedBadge.style.display = "inline-block";
+    } else {
+      refs.speedBadge.style.display = "none";
+    }
+  };
+  if (refs.speedBadge) {
+    refs.speedBadge.addEventListener("click", () => {
+      if (refs.rateSlider) refs.rateSlider.value = "100";
+      if (refs.rateValue) refs.rateValue.textContent = "1.00x";
+      setPlaybackRate(1, getPublic().preservesPitch !== false);
+      setPublic({ playbackRate: 1 });
+      appState.set({ playbackRate: 1 });
+      syncSpeedBadge(1);
+      toast("再生速度を 1.00x に戻しました", "info");
+    });
+  }
+  syncSpeedBadge(getPublic().playbackRate ?? 1);
   // ±15 秒スキップ(早送り/巻き戻し相当)。seekTo のみ使用し audio 経路に副作用なし。
   refs.back15Btn.addEventListener("click", () => {
     const cur = appState.get().currentTime || 0;
@@ -1133,6 +1206,7 @@ export async function mount(root) {
       setPlaybackRate(rate, getPublic().preservesPitch !== false);
       setPublic({ playbackRate: rate });
       appState.set({ playbackRate: rate });
+      syncSpeedBadge(rate);
     });
   }
   if (refs.rateQuickBtns) {
@@ -1144,6 +1218,7 @@ export async function mount(root) {
         setPlaybackRate(rate, getPublic().preservesPitch !== false);
         setPublic({ playbackRate: rate });
         appState.set({ playbackRate: rate });
+        syncSpeedBadge(rate);
       });
     }
   }
@@ -1598,6 +1673,7 @@ function render() {
         <div style="display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap;">
           <h2 class="player-title" id="player-title">—</h2>
           <span class="player-key-badge" id="player-key-badge" role="button" tabindex="0" aria-label="キー変更を調整" style="display: none; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent); vertical-align: middle; cursor: pointer;"></span>
+          <span class="player-speed-badge" id="player-speed-badge" role="button" tabindex="0" title="タップで再生速度を 1.00x に戻す" aria-label="再生速度を通常に戻す" style="display: none;"></span>
         </div>
         <p class="player-artist" id="player-artist">—</p>
         <p class="player-album" id="player-album"></p>
@@ -1607,7 +1683,10 @@ function render() {
       </div>
 
       <div class="player-seek">
-        <input class="seek-bar" id="seek-bar" type="range" min="0" max="1000" value="0" aria-label="再生位置" />
+        <div class="seek-bar-wrap">
+          <div class="seek-preview-tip" id="seek-preview-tip" hidden>0:00</div>
+          <input class="seek-bar" id="seek-bar" type="range" min="0" max="1000" value="0" aria-label="再生位置" />
+        </div>
         <div class="seek-time"><span id="t-cur">0:00</span><span id="t-dur">0:00</span></div>
       </div>
 
@@ -1742,11 +1821,13 @@ function collectRefs(root) {
     dismissBtn: root.querySelector("#btn-player-dismiss"),
     playerMoreBtn: root.querySelector("#btn-player-more"),
     keyBadge: root.querySelector("#player-key-badge"),
+    speedBadge: root.querySelector("#player-speed-badge"),
     art: root.querySelector("#player-art"),
     title: root.querySelector("#player-title"),
     artist: root.querySelector("#player-artist"),
     album: root.querySelector("#player-album"),
     seekBar: root.querySelector("#seek-bar"),
+    seekPreviewTip: root.querySelector("#seek-preview-tip"),
     tCur: root.querySelector("#t-cur"),
     tDur: root.querySelector("#t-dur"),
     playBtn: root.querySelector("#btn-play"),
@@ -1951,7 +2032,11 @@ async function updateAudioQualityDisplay(refs, t) {
   renderBadge(ap);
 
   // 未取得、またはビットレートが欠落している場合は Blob から再取得・算出して更新
-  if (!ap || !ap.bitrate) {
+  // ★ 未キャッシュの Google Drive 曲では全量ダウンロード (getBlob) を走らせて
+  //    再生ストリーミング帯域を奪わないよう、キャッシュ済み曲のみに限定する
+  const isDriveTrack = typeof t.id === "string" && t.id.startsWith("gd-");
+  const canInspectBlob = !isDriveTrack || await hasCachedBlob(t.id).catch(() => false);
+  if (canInspectBlob && (!ap || !ap.bitrate)) {
     try {
       const blob = await getBlob(t.id);
       if (blob && blob.size > 0) {
@@ -2107,13 +2192,19 @@ function updateUI(refs, s) {
 
   const dur = s.duration || 0;
   const cur = s.currentTime || 0;
-  refs.tCur.textContent = formatTime(cur);
+  if (!isSeeking) {
+    refs.tCur.textContent = formatTime(cur);
+  }
   const remaining = Math.max(0, dur - cur);
-  refs.tDur.textContent = dur > 0 ? `-${formatTime(remaining)}` : "0:00";
+  refs.tDur.textContent = dur > 0
+    ? (isTotalDurationMode() ? formatTime(dur) : `-${formatTime(remaining)}`)
+    : "0:00";
   if (!isSeeking && document.activeElement !== refs.seekBar) {
     // duration 未確定(0)の曲では前曲のスライダ位置が視覚的に残らないよう 0 にリセットする
     //   (duration 確定後は通常どおり経過比率を反映)。
-    refs.seekBar.value = dur > 0 ? Math.floor((cur / dur) * 1000) : 0;
+    const val = dur > 0 ? Math.floor((cur / dur) * 1000) : 0;
+    refs.seekBar.value = val;
+    refs.seekBar.style.setProperty("--seek-pct", `${Math.max(0, Math.min(100, val / 10))}%`);
   }
 
   refs.scrobbleFill.style.width = `${Math.round((s.scrobbleProgress || 0) * 100)}%`;

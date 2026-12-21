@@ -206,15 +206,28 @@ test("view-playlists.js & view-playlist.js: モザイクサムネイル・複製
   ok(plSrc.includes("btn-pl-jump-playing"));
 });
 
-test("view-player.js & mini-player.js: キュー残り時間・歌詞サイズ/コピー・スワイプ・スリープバッジ", () => {
+test("view-player.js & mini-player.js: キュー残り時間・歌詞サイズ/コピー・シーク最適化・未キャッシュDrive帯域保護・スワイプ・スリープバッジ", () => {
   const pSrc = readRepo("js/ui/view-player.js");
   ok(pSrc.includes("btn-lyrics-size"));
   ok(pSrc.includes("btn-lyrics-copy"));
   ok(pSrc.includes("残り "));
+  ok(pSrc.includes("seek-preview-tip"));
+  ok(pSrc.includes("player-speed-badge"));
+  ok(pSrc.includes("canInspectBlob"));
 
   const mSrc = readRepo("js/ui/mini-player.js");
   ok(mSrc.includes("suppressClickAfterSwipe"));
   ok(mSrc.includes("mini-sleep-badge"));
+});
+
+test("drive-service.js: 刷新されたGoogle Driveインポート画面（未追加のみ・未追加選択・並び替え・オプション折りたたみ・プログレスバー・前回フォルダ復元）", () => {
+  const dSrc = readRepo("js/gdrive/drive-service.js");
+  ok(dSrc.includes("btn-drive-only-new"));
+  ok(dSrc.includes("btn-drive-select-new"));
+  ok(dSrc.includes("drive-sort-select"));
+  ok(dSrc.includes("btn-drive-opts-toggle"));
+  ok(dSrc.includes("drive-progress-fill"));
+  ok(dSrc.includes("LAST_DRIVE_CRUMBS_KEY"));
 });
 
 test("view-settings.js & app.js: 設定ジャンプバー・アコーディオン・YouTube独立・キーボードショートカット", () => {

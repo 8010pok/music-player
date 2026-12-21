@@ -5076,3 +5076,437 @@
   font-size: 12px;
   font-weight: 600;
 }
+
+
+/* ==========================================================================
+   v1.15.0: Playback UI Polish, Google Drive Import Redesign & Readability
+   ========================================================================== */
+
+/* プレイヤー: シークプレビューツールチップ・速度バッジ・時間表示切替 */
+.seek-bar-wrap {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+}
+.seek-preview-tip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--fg);
+  color: var(--bg);
+  font-size: 11px;
+  font-weight: 700;
+  pointer-events: none;
+  white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+  z-index: 10;
+}
+.player-speed-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(var(--accent-rgb, 250, 45, 85), 0.14);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  vertical-align: middle;
+  cursor: pointer;
+}
+.player-speed-badge:hover {
+  background: var(--accent);
+  color: #fff;
+}
+.is-clickable-time {
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 5px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.is-clickable-time:hover {
+  background: var(--bg-elev-2);
+  color: var(--fg);
+}
+
+/* Google Drive インポートモーダル全面刷新 */
+.modal-wide-drive,
+.modal:has(.drive-import-container),
+.modal-box:has(.drive-import-container) {
+  width: min(680px, 95vw) !important;
+  max-width: 680px !important;
+}
+.drive-import-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.drive-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+.drive-account-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  min-width: 0;
+  flex: 1 1 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drive-status-dot {
+  color: var(--success);
+  font-size: 10px;
+}
+.drive-status-text {
+  font-weight: 700;
+  color: var(--success);
+}
+.drive-account-email {
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drive-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.drive-chip-btn {
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 8px;
+}
+.drive-chip-btn.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.drive-opts-panel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border);
+}
+.drive-opt-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+.drive-target-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  font-size: 12px;
+}
+.drive-target-label {
+  font-weight: 700;
+  color: var(--accent);
+}
+.drive-target-name {
+  font-weight: 600;
+  color: var(--fg);
+}
+.drive-target-artist {
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+.drive-search-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.drive-search-btn {
+  padding: 8px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.drive-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.drive-back-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.drive-breadcrumbs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-size: 12px;
+  padding: 6px 10px;
+  background: var(--bg-elev);
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  scrollbar-width: none;
+}
+.drive-breadcrumbs::-webkit-scrollbar {
+  display: none;
+}
+.drive-toolbar-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.drive-toolbar-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.drive-action-pill {
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.drive-action-pill.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.drive-summary-bar {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  padding: 2px 4px;
+}
+.drive-file-list {
+  max-height: min(46vh, 440px);
+  min-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-elev);
+  padding: 6px;
+}
+.drive-list-empty {
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--fg-muted);
+  font-size: 13px;
+}
+.drive-section-divider {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--fg-muted);
+  padding: 8px 8px 4px;
+  text-transform: uppercase;
+}
+.drive-go-up {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  background: var(--accent-soft);
+  margin-bottom: 6px;
+  font-size: 13px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.drive-folder-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  margin-bottom: 4px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.drive-folder-row:hover {
+  border-color: var(--accent);
+}
+.drive-folder-click {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+.drive-folder-icon {
+  font-size: 20px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.btn-add-folder-quick {
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.drive-file-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  margin-bottom: 4px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.drive-file-row:hover {
+  background: var(--bg-elev-2);
+}
+.drive-file-row.is-selected {
+  background: var(--accent-soft);
+  border-color: rgba(var(--accent-rgb, 250, 45, 85), 0.45);
+}
+.drive-file-row.is-added {
+  opacity: 0.72;
+}
+.drive-file-row.is-added.is-selected {
+  opacity: 1;
+}
+.drive-file-chk {
+  width: 20px;
+  height: 20px;
+  cursor: pointer;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+.drive-row-text {
+  flex: 1;
+  min-width: 0;
+}
+.drive-row-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drive-row-sub {
+  font-size: 11px;
+  color: var(--fg-muted);
+  margin-top: 2px;
+}
+.drive-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.drive-ext-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-elev-3, var(--bg-elev-2));
+  color: var(--fg);
+  font-weight: 700;
+  font-size: 10px;
+  letter-spacing: 0.03em;
+}
+.drive-ext-badge.is-lossless {
+  background: rgba(var(--accent-rgb, 250, 45, 85), 0.18);
+  color: var(--accent);
+}
+.drive-added-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(48, 209, 88, 0.16);
+  color: var(--success);
+  font-weight: 700;
+  font-size: 10px;
+}
+.drive-new-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 10px;
+}
+.drive-load-more-wrap {
+  padding: 10px 4px 4px;
+}
+.drive-import-progress {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+.drive-progress-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  margin-bottom: 6px;
+}
+.drive-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-elev-2);
+  overflow: hidden;
+}
+.drive-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--accent-gradient, var(--accent));
+  transition: width 0.2s ease;
+}
+
+/* 全体的な視認性・読みやすさ底上げ */
+.track-row,
+.artist-row,
+.artist-track-item {
+  line-height: 1.4;
+}
+.track-title {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.track-sub,
+.artist-row-meta,
+.album-card-meta {
+  font-size: 12px;
+  color: var(--fg-muted);
+}
