@@ -44,8 +44,13 @@ function getConfig() {
   const clientId = getEnv("GOOGLE_CLIENT_ID");
   const clientSecret = getEnv("GOOGLE_CLIENT_SECRET");
   const encKey = getEnv("DRIVE_TOKEN_ENC_KEY");
-  const configured = Boolean(clientId && clientSecret && encKey && encKey.length >= 16);
-  return { clientId, clientSecret, encKey, configured };
+  const missing = [];
+  if (!clientId) missing.push("GOOGLE_CLIENT_ID");
+  if (!clientSecret) missing.push("GOOGLE_CLIENT_SECRET");
+  if (!encKey) missing.push("DRIVE_TOKEN_ENC_KEY");
+  else if (encKey.length < 16) missing.push("DRIVE_TOKEN_ENC_KEY (16文字以上必要)");
+  const configured = missing.length === 0;
+  return { clientId, clientSecret, encKey, configured, missing };
 }
 
 function isSecureRequest(req) {
@@ -207,6 +212,7 @@ export default async function handler(req) {
         ok: true,
         configured: cfg.configured,
         hasRefreshToken: cfg.configured && Boolean(cookies[REFRESH_COOKIE_NAME]),
+        missing: cfg.missing,
       });
     }
 

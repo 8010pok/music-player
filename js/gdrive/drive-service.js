@@ -224,18 +224,20 @@ export async function getDriveOAuthServerStatus({ force = false } = {}) {
       cache: "no-store",
     });
     if (!res.ok) {
-      _serverOAuthStatus = { configured: false, hasRefreshToken: false, checkedAt: now };
+      _serverOAuthStatus = { configured: false, hasRefreshToken: false, missing: [], httpStatus: res.status, checkedAt: now };
       return _serverOAuthStatus;
     }
     const data = await res.json().catch(() => ({}));
     _serverOAuthStatus = {
       configured: Boolean(data.configured),
       hasRefreshToken: Boolean(data.hasRefreshToken),
+      missing: Array.isArray(data.missing) ? data.missing : [],
+      httpStatus: res.status,
       checkedAt: now,
     };
     return _serverOAuthStatus;
   } catch {
-    _serverOAuthStatus = { configured: false, hasRefreshToken: false, checkedAt: now };
+    _serverOAuthStatus = { configured: false, hasRefreshToken: false, missing: [], httpStatus: 0, checkedAt: now };
     return _serverOAuthStatus;
   }
 }
@@ -2838,7 +2840,16 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
           🔒 Google で永続ログイン (自動更新 ON)
         </button>
       </div>
-      ` : ""}
+      ` : `
+      <div style="background: var(--bg-elev); padding: 10px 12px; border-radius: 8px; margin-bottom: 14px; border: 1px dashed var(--border-strong); font-size: 11px; color: var(--fg-muted); line-height: 1.55;">
+        <div style="font-weight: 700; color: var(--fg); margin-bottom: 4px;">ℹ️ 自動更新ログイン (永続接続) はまだ無効です</div>
+        ${serverStatus.missing && serverStatus.missing.length > 0
+          ? `未設定の Vercel 環境変数: <code>${escapeHtml(serverStatus.missing.join(", "))}</code><br/>設定後に Vercel を <strong>Redeploy</strong> すると表示されます。`
+          : serverStatus.httpStatus === 404
+            ? `<code>/api/drive-oauth</code> がまだデプロイされていません（Vercel のデプロイ完了待ちか、最新版の反映が必要です）。`
+            : `Vercel の環境変数（<code>GOOGLE_CLIENT_ID</code> / <code>GOOGLE_CLIENT_SECRET</code> / <code>DRIVE_TOKEN_ENC_KEY</code>）を設定して <strong>Redeploy</strong> してください。`}
+      </div>
+      `}
 
       <div style="background: var(--bg-elev); padding: 12px; border-radius: 8px; margin-bottom: 16px; border: 1px solid var(--border);">
         <h4 style="margin: 0 0 8px 0; font-size: 14px;">${serverStatus.configured ? "代替 1" : "方法 1"}: Google アカウントでログイン (OAuth)</h4>
