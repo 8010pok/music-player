@@ -3013,6 +3013,16 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       </div>`
     : "";
 
+  const connServerStatus = await getDriveOAuthServerStatus({ force: true });
+  const autoRefreshBannerHtml = connServerStatus.configured && !connServerStatus.hasRefreshToken
+    ? `<div class="drive-target-banner" style="justify-content:space-between;">
+        <span style="font-size:12px;">💡 1時間ごとの再ログインをなくせます</span>
+        <button type="button" class="btn primary drive-chip-btn" id="btn-drive-upgrade-persistent">🔒 自動更新ログインに切替</button>
+      </div>`
+    : (connServerStatus.configured && connServerStatus.hasRefreshToken
+      ? `<div style="font-size:11px; color:var(--success); font-weight:600; padding:0 4px;">🔒 自動更新 ON（裏で自動延長中）</div>`
+      : "");
+
   container.innerHTML = `
     <div class="drive-import-shell">
       <!-- コンパクト接続ヘッダー -->
@@ -3028,6 +3038,8 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
           <button type="button" class="btn danger drive-chip-btn" id="btn-drive-disconnect" title="Google Drive 連携を解除">解除</button>
         </div>
       </div>
+
+      ${autoRefreshBannerHtml}
 
       <!-- 折りたたみ式オプション -->
       <div id="drive-opts-panel" class="drive-opts-panel" hidden>
@@ -3789,6 +3801,13 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
   container.querySelector("#btn-drive-unselect-all").addEventListener("click", () => {
     selectedFileIds.clear();
     renderItems(displayedItems, false);
+  });
+
+  // 接続済み画面からの「自動更新ログインに切替」
+  container.querySelector("#btn-drive-upgrade-persistent")?.addEventListener("click", (e) => {
+    e.target.disabled = true;
+    e.target.textContent = "移動中…";
+    startDrivePersistentOAuth(window.location.hash || "#/library");
   });
 
   // 接続中だがアカウント識別情報が未保存の場合、バックグラウンドで取得して補完

@@ -28,7 +28,7 @@ import { wipeAll as wipeStats } from "../lastfm/stats-storage.js";
 import { cancel as cancelStatsService, reset as resetStatsService, startIfNeeded as startStatsIfNeeded } from "../lastfm/stats-service.js";
 import { toast, confirm, promptForm, escapeHtml, escapeAttr } from "./components.js";
 import { releaseAllArtwork } from "./artwork-cache.js";
-import { isDriveConnected, disconnectDrive, openDriveImportModal, getDriveStreamSessionStatus, switchDriveAccount, getDriveToken, testConnection as testDriveConnection } from "../gdrive/drive-service.js";
+import { isDriveConnected, disconnectDrive, openDriveImportModal, getDriveStreamSessionStatus, switchDriveAccount, getDriveToken, testConnection as testDriveConnection, getDriveOAuthServerStatus, startDrivePersistentOAuth } from "../gdrive/drive-service.js";
 import { openYouTubeDownloadModal } from "./youtube-modal.js";
 import { shareOrDownloadLibrary, importLibraryData, exportLibraryToDrive, importLibraryFromDrive, getDriveSyncFileInfo, sanitizeCustomInvidiousUrl } from "../store/sync-service.js";
 import { findDuplicateGroups, cleanDuplicateTracks } from "../store/dedup-service.js";
@@ -715,6 +715,37 @@ export async function mount(root) {
     });
   });
 
+  // 設定画面から直接「永続ログイン (自動更新 ON)」を開始
+  const btnPersistent = root.querySelector("#btn-gdrive-persistent-settings");
+  const persistentHelp = root.querySelector("#gdrive-persistent-status");
+  if (btnPersistent || persistentHelp) {
+    getDriveOAuthServerStatus({ force: true })
+      .then((st) => {
+        if (persistentHelp) {
+          if (st.configured && st.hasRefreshToken) {
+            persistentHelp.innerHTML = `<span style="color:var(--success); font-weight:700;">● 自動更新 ON</span>（裏で自動延長されるため再ログイン不要です）`;
+          } else if (st.configured) {
+            persistentHelp.innerHTML = `<span style="color:var(--warning); font-weight:600;">○ 自動更新 OFF</span>（下のボタンで1回ログインすると自動更新になります）`;
+          } else {
+            const miss = st.missing?.length ? `未設定: ${escapeHtml(st.missing.join(", "))}` : "サーバー未設定";
+            persistentHelp.innerHTML = `<span style="color:var(--fg-muted);">自動更新は無効 (${miss})</span>`;
+          }
+        }
+        if (btnPersistent) {
+          btnPersistent.hidden = !st.configured;
+          btnPersistent.textContent = st.hasRefreshToken
+            ? "🔒 永続ログインを再設定"
+            : "🔒 Google で永続ログイン (自動更新 ON)";
+        }
+      })
+      .catch(() => {});
+    btnPersistent?.addEventListener("click", () => {
+      btnPersistent.disabled = true;
+      btnPersistent.textContent = "Google 認証画面へ移動中…";
+      startDrivePersistentOAuth("#/settings");
+    });
+  }
+
   refs.btnGdriveSwitchAccount?.addEventListener("click", async () => {
     const cid = (getPublic()?.gdriveClientId || "").trim();
     if (!cid) {
@@ -1240,6 +1271,13 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
               ${(pub.gdriveUserEmail || pub.gdriveUserDisplayName) ? `<button class="btn danger" id="btn-gdrive-disconnect">Drive連携を解除</button>` : ""}
             `}
           </div>
+        </div>
+        <div class="settings-row">
+          <div>
+            <div class="label">自動更新 (永続ログイン)</div>
+            <div class="help" id="gdrive-persistent-status">状態を確認中…</div>
+          </div>
+          <button type="button" class="btn primary" id="btn-gdrive-persistent-settings" hidden>🔒 Google で永続ログイン (自動更新 ON)</button>
         </div>
         <div class="settings-row">
           <div>
