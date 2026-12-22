@@ -7,7 +7,7 @@
  * バージョンを上げると古いキャッシュは破棄される。
  */
 
-const CACHE_VERSION = "v1.16.3";
+const CACHE_VERSION = "v1.17.0";
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const API_CACHE = `api-${CACHE_VERSION}`;
 const IMG_CACHE = `img-${CACHE_VERSION}`;
@@ -69,6 +69,7 @@ const PRECACHE_URLS = [
   "./js/listenbrainz/listenbrainz.js",
   "./js/workers/stats-worker.js",
   "./js/ui/components.js",
+  "./js/ui/clipboard-helper.js",
   "./js/ui/artwork-cache.js",
   "./js/ui/artwork-fetcher-modal.js",
   "./js/ui/virtual-scroll.js",

@@ -49,6 +49,40 @@ export function getArtistKey(artistName) {
   return `art:${norm}`;
 }
 
+const JA_COLLATOR = typeof Intl !== "undefined" && typeof Intl.Collator === "function"
+  ? new Intl.Collator("ja")
+  : { compare: (a, b) => String(a).localeCompare(String(b), "ja") };
+
+let _cachedArtistsVer = -1;
+let _cachedArtistsLen = -1;
+let _cachedArtistsResult = null;
+
+/**
+ * ライブラリキャッシュバージョンに連動したメモ化版 groupTracksIntoArtists
+ * @param {Array<object>} tracks
+ * @param {number} version
+ * @returns {Array<object>}
+ */
+export function getCachedArtists(tracks, version) {
+  if (
+    typeof version === "number" &&
+    version >= 0 &&
+    _cachedArtistsResult &&
+    _cachedArtistsVer === version &&
+    Array.isArray(tracks) &&
+    _cachedArtistsLen === tracks.length
+  ) {
+    return _cachedArtistsResult;
+  }
+  const result = groupTracksIntoArtists(tracks);
+  if (typeof version === "number" && version >= 0 && Array.isArray(tracks)) {
+    _cachedArtistsVer = version;
+    _cachedArtistsLen = tracks.length;
+    _cachedArtistsResult = result;
+  }
+  return result;
+}
+
 /**
  * 全トラック配列をアーティスト単位にグループ化する
  * - 元の tracks 配列を破壊しない
@@ -111,22 +145,22 @@ export function sortArtists(artists, sortKey = "name-asc") {
 
   switch (sortKey) {
     case "name-desc":
-      return list.sort((a, b) => (b.name || "").localeCompare(a.name || "", "ja"));
+      return list.sort((a, b) => JA_COLLATOR.compare(b.name || "", a.name || ""));
     case "tracks-desc":
       return list.sort((a, b) => {
         const diff = (b.trackCount || 0) - (a.trackCount || 0);
         if (diff !== 0) return diff;
-        return (a.name || "").localeCompare(b.name || "", "ja");
+        return JA_COLLATOR.compare(a.name || "", b.name || "");
       });
     case "albums-desc":
       return list.sort((a, b) => {
         const diff = (b.albumCount || 0) - (a.albumCount || 0);
         if (diff !== 0) return diff;
-        return (a.name || "").localeCompare(b.name || "", "ja");
+        return JA_COLLATOR.compare(a.name || "", b.name || "");
       });
     case "name-asc":
     default:
-      return list.sort((a, b) => (a.name || "").localeCompare(b.name || "", "ja"));
+      return list.sort((a, b) => JA_COLLATOR.compare(a.name || "", b.name || ""));
   }
 }
 

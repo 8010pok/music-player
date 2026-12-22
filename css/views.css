@@ -5510,3 +5510,442 @@
   font-size: 12px;
   color: var(--fg-muted);
 }
+
+/* ==========================================================================
+   v1.17.0: 高速描画 (content-visibility) ・高精度画像検索・コピペ・聴きながらメタデータ編集
+   ========================================================================== */
+
+/* 大量リスト・グリッドの画面外レイアウト/描画をブラウザ側で自動スキップしページ遷移・スクロールを高速化 */
+.track-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 58px;
+}
+.artist-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 62px;
+}
+.album-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+
+/* ===== アートワーク検索＆コピペモーダル ===== */
+.art-paste-dropzone {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1.5px dashed var(--border-strong, var(--border));
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.art-paste-dropzone.is-dragover,
+.meta-section-card.is-dragover {
+  border-color: var(--accent) !important;
+  background: var(--accent-soft) !important;
+}
+
+.art-mode-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev-2);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.art-mode-pill.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.art-preset-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.art-preset-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.art-candidate-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 2px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s ease, background 0.12s ease, transform 0.12s ease;
+}
+.art-candidate-card:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.art-candidate-card.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.art-candidate-thumb {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #111;
+}
+.art-candidate-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.art-match-badge {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+.art-match-badge.is-exact {
+  background: #16a34a;
+}
+.art-match-badge.is-high {
+  background: var(--accent);
+}
+.art-candidate-title {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.art-candidate-artist {
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.art-candidate-meta {
+  font-size: 10px;
+  color: var(--accent);
+}
+
+/* ===== 聴きながら編集できるメタデータエディタ ===== */
+.meta-listen-bar {
+  position: sticky;
+  top: -18px;
+  z-index: 12;
+  margin: -4px -4px 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border-strong, var(--border));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.meta-listen-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.meta-listen-play-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.meta-listen-skip-btn {
+  padding: 4px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.meta-listen-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.meta-listen-now {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.meta-listen-time {
+  font-size: 10.5px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.meta-listen-seek {
+  width: 100%;
+  height: 4px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+}
+
+.meta-nav-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(var(--accent-rgb, 250, 45, 85), 0.35);
+}
+.meta-nav-strip-center {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.meta-nav-counter {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.meta-nav-autoplay-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px !important;
+  color: var(--fg) !important;
+  cursor: pointer;
+  margin: 0;
+}
+
+.meta-quick-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.meta-mini-btn {
+  padding: 4px 8px !important;
+  font-size: 11px !important;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.meta-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.meta-link-btn:hover {
+  text-decoration: underline;
+}
+
+.meta-section-card {
+  background: var(--bg-elev-2, rgba(255, 255, 255, 0.03));
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+.meta-section-label {
+  font-size: 11px !important;
+  font-weight: 600;
+  color: var(--accent) !important;
+  margin-bottom: 6px;
+  display: block;
+}
+
+.meta-fields-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 10px;
+}
+.meta-col-span-2 {
+  grid-column: 1 / -1;
+}
+@media (max-width: 520px) {
+  .meta-fields-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.meta-stepper-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.meta-stepper-wrap input {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+.meta-step-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0 !important;
+  font-size: 15px !important;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* インライン画像検索ミニグリッド */
+.meta-art-q-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  gap: 6px;
+  max-height: 170px;
+  overflow-y: auto;
+}
+.meta-inline-art-item {
+  position: relative;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #111;
+  cursor: pointer;
+}
+.meta-inline-art-item:hover {
+  border-color: var(--accent);
+}
+.meta-inline-art-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* 一括編集トラックリスト & ツールバー */
+.meta-bulk-tools-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+.meta-sub-panel {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+.meta-tracklist-header {
+  display: grid;
+  grid-template-columns: 28px 36px 40px minmax(110px, 1.8fr) minmax(80px, 1fr) minmax(70px, 0.9fr);
+  gap: 5px;
+  padding: 2px 8px 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--fg-muted);
+}
+.meta-album-tracklist {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 3px;
+}
+.meta-album-track-row {
+  display: grid;
+  grid-template-columns: 28px 36px 40px minmax(110px, 1.8fr) minmax(80px, 1fr) minmax(70px, 0.9fr);
+  gap: 5px;
+  align-items: center;
+  background: var(--bg-elev-2, rgba(255, 255, 255, 0.03));
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.meta-album-track-row.is-preview-current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.meta-album-track-row input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  font-size: 11.5px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+}
+.meta-album-track-row .meta-track-disc-input,
+.meta-album-track-row .meta-track-no-input {
+  text-align: center;
+  padding: 5px 2px;
+  font-variant-numeric: tabular-nums;
+}
+.meta-row-play-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.meta-row-play-btn:hover,
+.meta-row-play-btn.is-playing {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+/* スマホ幅では収録曲行を2段レイアウトにして曲名・Disc・番号を快適に編集可能にする */
+@media (max-width: 560px) {
+  .meta-tracklist-header {
+    display: none;
+  }
+  .meta-album-track-row {
+    grid-template-columns: 28px 40px 44px 1fr;
+    grid-template-rows: auto auto;
+  }
+  .meta-album-track-row .meta-track-title-input {
+    grid-column: 4 / 5;
+  }
+  .meta-album-track-row .meta-track-artist-input {
+    grid-column: 1 / 4;
+  }
+  .meta-album-track-row .meta-track-memo-input {
+    grid-column: 4 / 5;
+  }
+}

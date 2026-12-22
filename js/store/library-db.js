@@ -20,6 +20,64 @@ let _dbPromise = null;
 let _mutationListeners = [];
 let _syncScopeActive = false;
 
+// ページ遷移高速化用インメモリトラックキャッシュ（書き込み時に自動同期・バージョン更新）
+let _tracksMemoryCache = null;
+let _tracksCacheVersion = 0;
+
+/**
+ * 現在のライブラリキャッシュバージョンを取得（グループ化結果のメモ化キーに使用）
+ * @returns {number}
+ */
+export function getLibraryCacheVersion() {
+  return _tracksCacheVersion;
+}
+
+/**
+ * トラックキャッシュを明示的に無効化（次回 getAllTracksCached で IDB から再読込）
+ */
+export function invalidateTracksCache() {
+  _tracksMemoryCache = null;
+  _tracksCacheVersion++;
+}
+
+function _cacheUpsertTracks(tracks) {
+  _tracksCacheVersion++;
+  if (!_tracksMemoryCache || !Array.isArray(tracks) || tracks.length === 0) return;
+  const idxMap = new Map();
+  for (let i = 0; i < _tracksMemoryCache.length; i++) {
+    const t = _tracksMemoryCache[i];
+    if (t && t.id) idxMap.set(t.id, i);
+  }
+  for (const t of tracks) {
+    if (!t || !t.id) continue;
+    const idx = idxMap.get(t.id);
+    if (idx !== undefined) {
+      _tracksMemoryCache[idx] = t;
+    } else {
+      idxMap.set(t.id, _tracksMemoryCache.length);
+      _tracksMemoryCache.push(t);
+    }
+  }
+}
+
+function _cacheDeleteTrackIds(ids) {
+  _tracksCacheVersion++;
+  if (!_tracksMemoryCache || !Array.isArray(ids) || ids.length === 0) return;
+  const delSet = new Set(ids);
+  _tracksMemoryCache = _tracksMemoryCache.filter((t) => t && !delSet.has(t.id));
+}
+
+function _cacheUpdateOrders(entries) {
+  _tracksCacheVersion++;
+  if (!_tracksMemoryCache || !Array.isArray(entries) || entries.length === 0) return;
+  const orderMap = new Map(entries);
+  for (const t of _tracksMemoryCache) {
+    if (t && orderMap.has(t.id)) {
+      t.order = orderMap.get(t.id);
+    }
+  }
+}
+
 /**
  * 同期インポート処理中のスコープを設定（同期由来の書き込みでは dirty 通知を抑止）
  * @param {boolean} active
@@ -310,7 +368,10 @@ export function putTrack(track, blob) {
         if (cleanTrack && cleanTrack.id && blob) {
           putMemoryBlob(cleanTrack.id, blob);
         }
-        if (cleanTrack) notifyTrackUpdated(cleanTrack, cleanTrack);
+        if (cleanTrack) {
+          _cacheUpsertTracks([cleanTrack]);
+          notifyTrackUpdated(cleanTrack, cleanTrack);
+        }
         notifyLibraryMutated("track:put", cleanTrack);
         resolve();
       };
@@ -328,6 +389,7 @@ export function putTrack(track, blob) {
         if (blob) tx.objectStore("blobs").put({ id: stripped.id, blob });
         return new Promise((resolve, reject) => {
           tx.oncomplete = () => {
+            _cacheUpsertTracks([stripped]);
             notifyTrackUpdated(stripped, stripped);
             notifyLibraryMutated("track:put", stripped);
             resolve();
@@ -383,6 +445,7 @@ export function bulkPutTracks(items) {
           putMemoryBlob(item.track.id, item.blob);
         }
       }
+      _cacheUpsertTracks(savedTracks);
       for (const t of savedTracks) {
         notifyTrackUpdated(t, t);
       }
@@ -759,8 +822,25 @@ export async function getAllTracks() {
     if (toRepair.length > 0) {
       repairCorruptedTracksInBackground(toRepair);
     }
+    _tracksMemoryCache = list.slice();
+    _tracksCacheVersion++;
   }
   return list;
+}
+
+/**
+ * ページ遷移高速化用: メモリキャッシュ済みの全トラック配列を即座に返す。
+ * - 初回（キャッシュ未構築時）のみ IndexedDB から getAllTracks() を実行
+ * - すべての書き込み・更新・削除 API が自動でキャッシュを同期するため常に最新
+ * - 呼び出し側の .sort() 等による破壊を防ぐため浅いコピーを返す
+ * @returns {Promise<Array<object>>}
+ */
+export async function getAllTracksCached() {
+  if (_tracksMemoryCache !== null) {
+    return _tracksMemoryCache.slice();
+  }
+  const list = await getAllTracks();
+  return Array.isArray(list) ? list.slice() : [];
 }
 
 /**
@@ -812,6 +892,7 @@ export function updateTrack(id, patch) {
     req.onerror = () => reject(req.error);
     tx.oncomplete = () => {
       if (updated) {
+        _cacheUpsertTracks([updated]);
         notifyTrackUpdated(updated, patch);
         notifyLibraryMutated("track:update", { id, patch });
       }
@@ -871,6 +952,9 @@ export function bulkUpdateTracks(updates) {
     }
 
     tx.oncomplete = () => {
+      if (updatedList.length > 0) {
+        _cacheUpsertTracks(updatedList.map((u) => u.track));
+      }
       for (const u of updatedList) {
         notifyTrackUpdated(u.track, u.patch);
       }
@@ -918,6 +1002,9 @@ function bulkSetOrder(storeName, entries, { bumpUpdatedAt = false } = {}) {
       // 個別 get のエラーは tx を abort させ、下の onabort/onerror で reject される。
     }
     tx.oncomplete = () => {
+      if (storeName === "tracks") {
+        _cacheUpdateOrders(entries);
+      }
       notifyLibraryMutated("order:update", { storeName, entries });
       resolve();
     };
@@ -956,6 +1043,7 @@ export function deleteTrack(id) {
     tx.objectStore("blobs").delete(id);
     return new Promise((resolve, reject) => {
       tx.oncomplete = () => {
+        if (id) _cacheDeleteTrackIds([id]);
         notifyLibraryMutated("track:delete", { id });
         resolve({ ok: true, tombstoneSaved });
       };
@@ -994,6 +1082,7 @@ export function bulkDeleteTracks(ids) {
     }
     return new Promise((resolve, reject) => {
       tx.oncomplete = () => {
+        _cacheDeleteTrackIds(validIds);
         notifyLibraryMutated("track:bulkDelete", { ids });
         resolve({ ok: true, tombstoneSaved: allTombstonesSaved });
       };
@@ -1223,6 +1312,8 @@ export function wipeLibrary() {
     tx.objectStore("history").clear();
     return new Promise((resolve, reject) => {
       tx.oncomplete = () => {
+        _tracksMemoryCache = [];
+        _tracksCacheVersion++;
         notifyLibraryMutated("library:wipe", {});
         resolve();
       };
@@ -1271,7 +1362,10 @@ export async function clearDriveBlobCache() {
       trackStore.put(track);
     }
     return new Promise((res, rej) => {
-      tx.oncomplete = () => res();
+      tx.oncomplete = () => {
+        _cacheUpsertTracks(driveTracks);
+        res();
+      };
       tx.onerror = () => rej(tx.error);
       tx.onabort = () => rej(tx.error);
     });

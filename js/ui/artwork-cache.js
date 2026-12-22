@@ -13,6 +13,30 @@
 
 const idToUrl = new Map();
 const brokenAttempts = new Map();
+// 大きな Base64 Data URL を軽量な blob: Object URL に1回だけ変換キャッシュし、
+// 一覧描画 (innerHTML) 時の数十MB文字列生成・HTMLパース負荷を劇的に削減する
+const idToFastDataUrl = new Map(); // id -> { fp: string, url: string }
+
+function dataUrlFingerprint(dataUrl) {
+  const len = dataUrl.length;
+  return `${len}:${dataUrl.slice(0, 48)}:${dataUrl.slice(-32)}`;
+}
+
+function decodeBase64DataUrlToBlob(dataUrl) {
+  const commaIdx = dataUrl.indexOf(",");
+  if (commaIdx < 0) return null;
+  const header = dataUrl.slice(0, commaIdx);
+  const mimeMatch = header.match(/^data:([^;]+);base64/i);
+  if (!mimeMatch) return null;
+  try {
+    const bin = atob(dataUrl.slice(commaIdx + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: mimeMatch[1] });
+  } catch {
+    return null;
+  }
+}
 
 /**
  * トラックに対応するアートワーク URL を返す。
@@ -59,6 +83,47 @@ export function getArtworkUrl(track) {
 }
 
 /**
+ * 一覧・グリッド描画専用の超軽量アートワーク URL 取得。
+ * - 数十KBの Base64 artworkDataUrl を初回のみ短い blob: URL に変換・キャッシュし、
+ *   画面切替・リスト描画時の HTML 文字列サイズとメモリコピーを 100 分の 1 以下に抑える。
+ * - Blob / URL.createObjectURL が使えない環境では getArtworkUrl にフォールバック。
+ *
+ * @param {object} track
+ * @returns {string|null}
+ */
+export function getFastArtworkUrl(track) {
+  if (!track || !track.id) return null;
+  if (
+    track.artworkDataUrl &&
+    typeof track.artworkDataUrl === "string" &&
+    RASTER_DATA_URL_RE.test(track.artworkDataUrl) &&
+    typeof URL !== "undefined" &&
+    typeof URL.createObjectURL === "function" &&
+    typeof Blob !== "undefined" &&
+    typeof atob === "function"
+  ) {
+    const fp = dataUrlFingerprint(track.artworkDataUrl);
+    const cached = idToFastDataUrl.get(track.id);
+    if (cached && cached.fp === fp) {
+      return cached.url;
+    }
+    if (cached) {
+      try { URL.revokeObjectURL(cached.url); } catch {}
+      idToFastDataUrl.delete(track.id);
+    }
+    const blob = decodeBase64DataUrlToBlob(track.artworkDataUrl);
+    if (blob && blob.size >= 8) {
+      try {
+        const objUrl = URL.createObjectURL(blob);
+        idToFastDataUrl.set(track.id, { fp, url: objUrl });
+        return objUrl;
+      } catch {}
+    }
+  }
+  return getArtworkUrl(track);
+}
+
+/**
  * 画像ロード失敗時に呼び出し、壊れた URL のキャッシュを破棄して再生成・フォールバックを促す。
  * @param {string} id
  */
@@ -70,6 +135,11 @@ export function markArtworkBroken(id) {
   if (u) {
     try { URL.revokeObjectURL(u); } catch {}
     idToUrl.delete(id);
+  }
+  const fast = idToFastDataUrl.get(id);
+  if (fast) {
+    try { URL.revokeObjectURL(fast.url); } catch {}
+    idToFastDataUrl.delete(id);
   }
 }
 
@@ -83,6 +153,11 @@ export function releaseArtwork(id) {
   if (u) {
     try { URL.revokeObjectURL(u); } catch {}
     idToUrl.delete(id);
+  }
+  const fast = idToFastDataUrl.get(id);
+  if (fast) {
+    try { URL.revokeObjectURL(fast.url); } catch {}
+    idToFastDataUrl.delete(id);
   }
 }
 
@@ -98,6 +173,10 @@ export function releaseAllArtwork() {
     try { URL.revokeObjectURL(u); } catch {}
   }
   idToUrl.clear();
+  for (const fast of idToFastDataUrl.values()) {
+    try { URL.revokeObjectURL(fast.url); } catch {}
+  }
+  idToFastDataUrl.clear();
 }
 
 function normalizeBlob(b) {

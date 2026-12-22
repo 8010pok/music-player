@@ -18,7 +18,7 @@ import { appState } from "../state.js";
 import {
   getPlaylist,
   updatePlaylist,
-  getAllTracks,
+  getAllTracksCached,
   removeTracksFromPlaylist,
 } from "../store/library-db.js";
 import { setQueueAndPlay, setShuffleMode, setRepeatMode, prewarmTrack, prewarmTracks } from "../player/audio-engine.js";
@@ -39,7 +39,7 @@ function formatTotal(sec) {
   const pad = (n) => String(n).padStart(2, "0");
   return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
 }
-import { getArtworkUrl } from "./artwork-cache.js";
+import { getFastArtworkUrl as getArtworkUrl } from "./artwork-cache.js";
 
 let playlist = null;
 let allTracksMap = new Map();
@@ -165,9 +165,10 @@ export async function mount(root) {
     });
   }
 
-  // ★ プレイリスト画面表示時に楽曲を先行プリウォーム（タップ即時再生用）
+  // ★ プレイリスト画面表示時に楽曲を遅延プリウォーム（画面描画をブロックしない）
   if (Array.isArray(tracksInOrder) && tracksInOrder.length > 0) {
-    prewarmTracks(tracksInOrder.map((t) => t.id), 10);
+    const ids = tracksInOrder.map((t) => t.id);
+    setTimeout(() => prewarmTracks(ids, 10), 140);
   }
 
   refs.backBtn.addEventListener("click", () => back("playlists"));
@@ -264,7 +265,7 @@ function parseQuery() {
 }
 
 async function reloadTracks() {
-  const all = await getAllTracks();
+  const all = await getAllTracksCached();
   allTracksMap = new Map(all.map((t) => [t.id, t]));
   tracksInOrder = (playlist.trackIds || []).map((id) => allTracksMap.get(id)).filter(Boolean);
 }

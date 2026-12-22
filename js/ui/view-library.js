@@ -11,12 +11,12 @@
 
 import { extractMetadata, readDurationViaAudio } from "../metadata/index.js";
 import { mimeFromName, formatFromName } from "../metadata/util.js";
-import { putTrack, getTrack, getAllTracks, updateTrack, setTracksOrder, deleteTrack, bulkDeleteTracks, getStorageEstimate, getBlob, removeTrackFromAllPlaylists, getAllPlaylists, savePlaylist, addTracksToPlaylist } from "../store/library-db.js";
+import { putTrack, getTrack, getAllTracks, getAllTracksCached, getLibraryCacheVersion, updateTrack, setTracksOrder, deleteTrack, bulkDeleteTracks, getStorageEstimate, getBlob, removeTrackFromAllPlaylists, getAllPlaylists, savePlaylist, addTracksToPlaylist } from "../store/library-db.js";
 import { setQueueAndPlay, stopPlayback, prewarmTrack, prewarmTracks, playNextTrack, addToQueueEnd } from "../player/audio-engine.js";
 import { toast, confirm, openModal, dismissActiveModal, closeActiveModalSync, promptForm, escapeHtml, escapeAttr } from "./components.js";
 import { appState } from "../state.js";
 import { go, getLastView, saveLastView, getCurrentState, updateCurrentState } from "../router.js";
-import { getArtworkUrl, releaseArtwork, markArtworkBroken } from "./artwork-cache.js";
+import { getFastArtworkUrl as getArtworkUrl, releaseArtwork, markArtworkBroken } from "./artwork-cache.js";
 import { editTrackMetadata, editSelectedTracksMetadata } from "./metadata-editor.js";
 import { openPlayerSoundModal } from "./view-player.js";
 import { openDriveImportModal, isDriveConnected } from "../gdrive/drive-service.js";
@@ -24,8 +24,8 @@ import { openYouTubeDownloadModal } from "./youtube-modal.js";
 import { openVideoExtractModal } from "./video-extract-modal.js";
 import { openArtworkFetcherModal } from "./artwork-fetcher-modal.js";
 import { exportLibraryToDrive, importLibraryFromDrive, getDriveSyncFileInfo, syncLibraryWithDrive, recordLibraryModified } from "../store/sync-service.js";
-import { groupTracksIntoAlbums, sortAlbums } from "../metadata/album-util.js";
-import { groupTracksIntoArtists, sortArtists, getIndexChar, JAPANESE_INDEX_CHARS } from "../metadata/artist-util.js";
+import { groupTracksIntoAlbums, getCachedAlbums, sortAlbums } from "../metadata/album-util.js";
+import { groupTracksIntoArtists, getCachedArtists, sortArtists, getIndexChar, JAPANESE_INDEX_CHARS } from "../metadata/artist-util.js";
 import { findDuplicateInList, cleanDuplicateTracks, findDuplicateGroups } from "../store/dedup-service.js";
 import { VirtualList } from "./virtual-scroll.js";
 
@@ -214,7 +214,8 @@ export async function mount(root) {
   // (他経路 onFiles/delete/rescanMeta と同じエラーハンドリング方針に揃える)。
   try {
     await reloadTracks(refs);
-    await refreshStorage(refs);
+    // ストレージ使用量取得は遅いため描画・遷移完了をブロックせず裏で反映する
+    refreshStorage(refs).catch(() => {});
   } catch (e) {
     console.warn("ライブラリ初期読込に失敗", e);
     toast("ライブラリの読込に失敗しました。画面を開き直してください", "err");
@@ -1137,7 +1138,7 @@ let cachedAlbumsGroup = null;
 let cachedArtistsGroup = null;
 
 async function reloadTracks(refs) {
-  tracksCache = await getAllTracks();
+  tracksCache = await getAllTracksCached();
   dirtyTabs.tracks = true;
   dirtyTabs.albums = true;
   dirtyTabs.artists = true;
@@ -1221,16 +1222,17 @@ function renderList(refs) {
     refs.jumpPlayingBtn.hidden = !hasPlaying;
   }
 
-  // 先頭数曲を先行プリウォーム（タップ即時再生のため）
+  // 先頭数曲を遅延プリウォーム（描画ブロックを防止）
   if (Array.isArray(list) && list.length > 0) {
-    prewarmTracks(list.slice(0, 5).map((t) => t.id));
+    const ids = list.slice(0, 5).map((t) => t.id);
+    setTimeout(() => prewarmTracks(ids), 160);
   }
 }
 
 function renderAlbums(refs) {
   if (!refs || !refs.albumGrid) return;
   if (!cachedAlbumsGroup) {
-    cachedAlbumsGroup = groupTracksIntoAlbums(tracksCache);
+    cachedAlbumsGroup = getCachedAlbums(tracksCache, getLibraryCacheVersion());
   }
   const allAlbums = cachedAlbumsGroup;
   let list = allAlbums.slice();
@@ -1285,7 +1287,7 @@ function renderAlbums(refs) {
 function renderArtists(refs) {
   if (!refs || !refs.artistList) return;
   if (!cachedArtistsGroup) {
-    cachedArtistsGroup = groupTracksIntoArtists(tracksCache);
+    cachedArtistsGroup = getCachedArtists(tracksCache, getLibraryCacheVersion());
   }
   const allArtists = cachedArtistsGroup;
   let list = allArtists.slice();
@@ -1425,6 +1427,10 @@ function cssEscape(s) {
   return String(s).replace(/([!"#$%&'()*+,./:;<=>?@\[\]^`{|}~])/g, "\\$1");
 }
 
+const LIB_JA_COLLATOR = typeof Intl !== "undefined" && typeof Intl.Collator === "function"
+  ? new Intl.Collator("ja")
+  : { compare: (a, b) => String(a).localeCompare(String(b), "ja") };
+
 function getComparator(key) {
   switch (key) {
     case "manual-asc":   return (a, b) => orderOf(a) - orderOf(b);
@@ -1434,7 +1440,7 @@ function getComparator(key) {
         const ya = parseInt(a.year, 10) || 0;
         const yb = parseInt(b.year, 10) || 0;
         if (yb !== ya) return yb - ya;
-        return (a.title || "").localeCompare(b.title || "", "ja");
+        return LIB_JA_COLLATOR.compare(a.title || "", b.title || "");
       };
     case "year-asc":
       // リリース年 (古い順): 昇順。未設定(0)は末尾へ
@@ -1442,19 +1448,19 @@ function getComparator(key) {
         const ya = parseInt(a.year, 10) || 99999;
         const yb = parseInt(b.year, 10) || 99999;
         if (ya !== yb) return ya - yb;
-        return (a.title || "").localeCompare(b.title || "", "ja");
+        return LIB_JA_COLLATOR.compare(a.title || "", b.title || "");
       };
-    case "title-asc":    return (a, b) => (a.title || "").localeCompare(b.title || "", "ja");
-    case "title-desc":   return (a, b) => (b.title || "").localeCompare(a.title || "", "ja");
-    case "artist-asc":   return (a, b) => (a.artist || "").localeCompare(b.artist || "", "ja");
-    case "artist-desc":  return (a, b) => (b.artist || "").localeCompare(a.artist || "", "ja");
+    case "title-asc":    return (a, b) => LIB_JA_COLLATOR.compare(a.title || "", b.title || "");
+    case "title-desc":   return (a, b) => LIB_JA_COLLATOR.compare(b.title || "", a.title || "");
+    case "artist-asc":   return (a, b) => LIB_JA_COLLATOR.compare(a.artist || "", b.artist || "");
+    case "artist-desc":  return (a, b) => LIB_JA_COLLATOR.compare(b.artist || "", a.artist || "");
     case "playCount-desc": return (a, b) => (b.playCount || 0) - (a.playCount || 0);
     case "loved-desc":
       // Love されている曲を上に。Love 同士はタイトル昇順をタイブレーカに使う
       return (a, b) => {
         const la = !!a.loved, lb = !!b.loved;
         if (la !== lb) return Number(lb) - Number(la);
-        return (a.title || "").localeCompare(b.title || "", "ja");
+        return LIB_JA_COLLATOR.compare(a.title || "", b.title || "");
       };
     default:             return (a, b) => orderOf(a) - orderOf(b);
   }
@@ -1595,7 +1601,7 @@ async function onListClick(e, refs) {
       dirtyTabs.albums = true;
       dirtyTabs.artists = true;
       renderList(refs);
-    });
+    }, { trackList: visibleTracks });
     return;
   }
 
@@ -1893,7 +1899,7 @@ function openLibraryTrackActionsModal(track, refs) {
         dirtyTabs.albums = true;
         dirtyTabs.artists = true;
         renderList(refs);
-      });
+      }, { trackList: visibleTracks });
       return;
     }
     if (act === "multi-select") {

@@ -2578,7 +2578,7 @@ export function openPlayerSoundModal(targetTrack) {
       if (updated) {
         toast("メタデータを更新しました", "ok");
       }
-    });
+    }, { trackList: getQueue() });
   });
 
   body.querySelector("#btn-sound-modal-normalize")?.addEventListener("click", () => {

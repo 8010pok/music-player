@@ -6,11 +6,11 @@
  * - 曲一覧: ディスク/トラック番号順、複数ディスク時のDisc見出し、曲タップ再生
  */
 
-import { getAllTracks, deleteTrack, removeTrackFromAllPlaylists, updateTrack, getAllPlaylists, savePlaylist, addTracksToPlaylist } from "../store/library-db.js";
-import { groupTracksIntoAlbums, parseTrackIndex, getAlbumKey } from "../metadata/album-util.js";
+import { getAllTracks, getAllTracksCached, getLibraryCacheVersion, deleteTrack, removeTrackFromAllPlaylists, updateTrack, getAllPlaylists, savePlaylist, addTracksToPlaylist } from "../store/library-db.js";
+import { groupTracksIntoAlbums, getCachedAlbums, parseTrackIndex, getAlbumKey } from "../metadata/album-util.js";
 import { setQueueAndPlay, setShuffleMode, stopPlayback, prewarmTrack, prewarmTracks, playNextTrack, addToQueueEnd } from "../player/audio-engine.js";
 import { appState } from "../state.js";
-import { getArtworkUrl, releaseArtwork } from "./artwork-cache.js";
+import { getFastArtworkUrl as getArtworkUrl, releaseArtwork } from "./artwork-cache.js";
 import { go, back, getBackLabel, updateCurrentState } from "../router.js";
 import { escapeHtml, escapeAttr, toast, confirm, openModal, dismissActiveModal, closeActiveModalSync, promptForm } from "./components.js";
 import { editTrackMetadata, editAlbumMetadata, editSelectedTracksMetadata } from "./metadata-editor.js";
@@ -41,8 +41,8 @@ export async function mount(root, options = {}) {
     selectedTrackIds = new Set();
   }
 
-  const allTracks = await getAllTracks();
-  const allAlbums = groupTracksIntoAlbums(allTracks);
+  const allTracks = await getAllTracksCached();
+  const allAlbums = getCachedAlbums(allTracks, getLibraryCacheVersion());
   album = allAlbums.find((a) => a.key === key);
 
   if (!album) {
@@ -75,9 +75,13 @@ export async function mount(root, options = {}) {
     });
   }
 
-  // ★ アルバム画面を開いた時点で楽曲を先行プリウォーム（キャッシュ済み曲のみ最大5曲）
+  // ★ アルバム画面を開いた時点で楽曲をアイドル遅延プリウォーム（描画をブロックしない）
   if (album && Array.isArray(album.tracks)) {
-    prewarmTracks(album.tracks.map((t) => t.id), 5);
+    setTimeout(() => {
+      if (album && Array.isArray(album.tracks)) {
+        prewarmTracks(album.tracks.map((t) => t.id), 5);
+      }
+    }, 140);
   }
 
   refs.backBtn.addEventListener("click", () => {
@@ -798,7 +802,7 @@ function openTrackActionsModal(track, root) {
       // モーダルを切り替え（編集モーダルを即座に安全オープン）
       editTrackMetadata(track, async (updatedTrack) => {
         await reloadAlbumAfterTrackEdit(root, updatedTrack);
-      });
+      }, { trackList: album?.tracks || [] });
     } else if (act === "multi-select") {
       closeMenu();
       selectedTrackIds.add(track.id);

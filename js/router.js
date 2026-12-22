@@ -630,38 +630,37 @@ async function navigate(name, query, root, fallback) {
     }
   };
 
-  // ブラウザの View Transition API (Safari 18+, Chrome, Edge) を優先利用して極めて滑らかに切替
-  if (typeof document !== "undefined" && typeof document.startViewTransition === "function") {
-    try {
-      const vt = document.startViewTransition(() => performTransition());
-      if (vt?.ready && typeof vt.ready.catch === "function") vt.ready.catch(() => {});
-      if (vt?.finished && typeof vt.finished.catch === "function") vt.finished.catch(() => {});
-      if (vt?.updateCallbackDone) await vt.updateCallbackDone.catch(() => {});
-    } catch {
-      await performTransition();
-    }
-  } else {
-    await performTransition();
-  }
+  // 画面切替の体感速度を最優先: startViewTransition は全画面GPUスクリーンショット取得と
+  // 非同期mount中の入力ブロックを引き起こしモバイル/大量曲リストで重くなるため、即座に切替を実行する
+  await performTransition();
 }
+
+let _lastNavRoute = null;
+let _lastEffectiveRoute = null;
 
 function updateNavActive(name) {
   const effectiveRoute =
     (name === "album" || name === "artist" || name === "albums") ? "library" :
     (name === "playlist" || name === "playlist-add") ? "playlists" :
     name;
-  document.querySelectorAll(".nav-item").forEach((el) => {
-    const route = el.dataset.route;
-    const active = route === effectiveRoute;
-    el.classList.toggle("is-active", active);
-    if (active) {
-      el.setAttribute("aria-current", "page");
-    } else {
-      el.removeAttribute("aria-current");
-    }
-  });
+  if (_lastEffectiveRoute !== effectiveRoute) {
+    _lastEffectiveRoute = effectiveRoute;
+    document.querySelectorAll(".nav-item").forEach((el) => {
+      const route = el.dataset.route;
+      const active = route === effectiveRoute;
+      el.classList.toggle("is-active", active);
+      if (active) {
+        el.setAttribute("aria-current", "page");
+      } else {
+        el.removeAttribute("aria-current");
+      }
+    });
+  }
   // body に現在ルートを保持 (CSS で画面ごとの余白調整等に利用)
-  document.body.dataset.route = name;
+  if (_lastNavRoute !== name) {
+    _lastNavRoute = name;
+    document.body.dataset.route = name;
+  }
 }
 
 // escapeHtml は components.js から import している (DRY 化のため)

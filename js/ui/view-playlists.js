@@ -7,11 +7,11 @@
  */
 
 import { appState } from "../state.js";
-import { getAllPlaylists, savePlaylist, deletePlaylist, setPlaylistsOrder, getAllTracks } from "../store/library-db.js";
+import { getAllPlaylists, savePlaylist, deletePlaylist, setPlaylistsOrder, getAllTracksCached } from "../store/library-db.js";
 import { setQueueAndPlay, setShuffleMode } from "../player/audio-engine.js";
 import { go } from "../router.js";
 import { toast, confirm, escapeHtml, escapeAttr } from "./components.js";
-import { getArtworkUrl } from "./artwork-cache.js";
+import { getFastArtworkUrl as getArtworkUrl } from "./artwork-cache.js";
 
 let playlistsCache = [];
 let tracksMapCache = new Map();
@@ -88,7 +88,7 @@ function collectRefs(root) {
 async function reloadPlaylists(refs) {
   const [pls, tracks] = await Promise.all([
     getAllPlaylists(),
-    getAllTracks().catch(() => []),
+    getAllTracksCached().catch(() => []),
   ]);
   playlistsCache = pls;
   tracksMapCache = new Map((tracks || []).map((t) => [t.id, t]));

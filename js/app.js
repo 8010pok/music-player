@@ -338,6 +338,18 @@ async function main() {
   const initial = await chooseInitialRoute();
   start(document.getElementById("view-root"), initial);
 
+  // ★ よく使う主要ビューの ES モジュールをアイドル時に先行読込（初回ページ移動の待ち時間を0に近づける）
+  const scheduleIdle = typeof requestIdleCallback === "function"
+    ? (fn) => requestIdleCallback(fn, { timeout: 2500 })
+    : (fn) => setTimeout(fn, 600);
+  scheduleIdle(() => {
+    ["library", "artist", "album", "player", "playlists"].forEach((viewName) => {
+      if (viewName !== initial) {
+        loadView(viewName).catch(() => {});
+      }
+    });
+  });
+
   // ★ ここで再生画面の初回描画が完了(黒画面の終了)。以降の auth 依存処理(バッジ/統計起動)に
   //   入る前に、並行起動した認証復元の完了を待つ(従来の「認証復元後に後続処理」順序を保つ)。
   await authReady;

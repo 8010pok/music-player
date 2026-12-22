@@ -104,7 +104,7 @@ function getFocusableElements(container) {
   ).filter((el) => !el.hidden && el.offsetParent !== null);
 }
 
-export function openModal({ title, body, bodyHtml, actions, buttons, onClose } = {}) {
+export function openModal({ title, body, bodyHtml, actions, buttons, onClose, modalClass = "" } = {}) {
   const resolvedBody = body !== undefined ? body : bodyHtml;
   const resolvedActions = Array.isArray(actions) ? actions : (Array.isArray(buttons) ? buttons : []);
   let modalRef = null;
@@ -128,7 +128,7 @@ export function openModal({ title, body, bodyHtml, actions, buttons, onClose } =
     if (document.body && document.body.classList) document.body.classList.add("modal-open");
 
     const modal = document.createElement("div");
-    modal.className = "modal";
+    modal.className = modalClass ? `modal ${modalClass}` : "modal";
     if (typeof modal.setAttribute === "function") {
       modal.setAttribute("role", "dialog");
       modal.setAttribute("aria-modal", "true");

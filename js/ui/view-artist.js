@@ -7,12 +7,12 @@
  * - セクション2: 「曲」一覧（タップでアーティスト内キューから再生）
  */
 
-import { getAllTracks, updateTrack, getAllPlaylists, savePlaylist, addTracksToPlaylist } from "../store/library-db.js";
-import { groupTracksIntoArtists, getArtistKey, normalizeArtistText } from "../metadata/artist-util.js";
+import { getAllTracksCached, getLibraryCacheVersion, updateTrack, getAllPlaylists, savePlaylist, addTracksToPlaylist } from "../store/library-db.js";
+import { groupTracksIntoArtists, getCachedArtists, getArtistKey, normalizeArtistText } from "../metadata/artist-util.js";
 import { sortAlbums, getAlbumKey } from "../metadata/album-util.js";
 import { setQueueAndPlay, setShuffleMode, prewarmTrack, prewarmTracks, playNextTrack, addToQueueEnd } from "../player/audio-engine.js";
 import { appState } from "../state.js";
-import { getArtworkUrl } from "./artwork-cache.js";
+import { getFastArtworkUrl as getArtworkUrl } from "./artwork-cache.js";
 import { go, back, getBackLabel, updateCurrentState } from "../router.js";
 import { toast, escapeHtml, escapeAttr, formatTime, openModal, closeActiveModalSync, promptForm } from "./components.js";
 import { editTrackMetadata } from "./metadata-editor.js";
@@ -87,8 +87,8 @@ export async function mount(root) {
     return () => {};
   }
 
-  const allTracks = await getAllTracks();
-  const allArtists = groupTracksIntoArtists(allTracks);
+  const allTracks = await getAllTracksCached();
+  const allArtists = getCachedArtists(allTracks, getLibraryCacheVersion());
 
   // 1. key のデコードと正規化（raw key・encoded key・art:接頭辞の有無を吸収）
   let decodedKeyCandidate = "";
@@ -183,9 +183,10 @@ export async function mount(root) {
 
   root.innerHTML = render(artist);
 
-  // ★ アーティスト画面表示時にキャッシュ済み楽曲を先行プリウォーム（最大5曲）
+  // ★ アーティスト画面表示時にキャッシュ済み楽曲を遅延プリウォーム（描画ブロック防止）
   if (artist && Array.isArray(artist.tracks)) {
-    prewarmTracks(artist.tracks.map((t) => t.id), 5);
+    const ids = artist.tracks.map((t) => t.id);
+    setTimeout(() => prewarmTracks(ids, 5), 140);
   }
   const refs = collectRefs(root);
 
@@ -540,8 +541,8 @@ async function onTrackClick(e, root) {
     if (act === "edit") {
       editTrackMetadata(track, async (updatedTrack) => {
         if (updatedTrack && updatedTrack.artist && updatedTrack.artist.trim().toLowerCase() !== (artist?.name || "").trim().toLowerCase()) {
-          const allTracks = await getAllTracks();
-          const allArtists = groupTracksIntoArtists(allTracks);
+          const allTracks = await getAllTracksCached();
+          const allArtists = getCachedArtists(allTracks, getLibraryCacheVersion());
           const oldStillExists = allArtists.some((a) => a.key === (artist?.key || ""));
           if (!oldStillExists) {
             const nextKey = getArtistKey(updatedTrack.artist.trim());
@@ -550,7 +551,7 @@ async function onTrackClick(e, root) {
           }
         }
         await mount(root);
-      });
+      }, { trackList: getFilteredSortedTracks() });
       return;
     }
   }
@@ -604,7 +605,7 @@ async function openArtistTrackMenu(track, root) {
   actions.push({
     label: "✏ 曲の情報を編集",
     onClick: () => {
-      editTrackMetadata(track, async () => { await mount(root); });
+      editTrackMetadata(track, async () => { await mount(root); }, { trackList: getFilteredSortedTracks() });
     },
   });
 

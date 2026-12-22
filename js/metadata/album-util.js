@@ -116,6 +116,41 @@ export function getAlbumKey(track) {
   return `alb:${encodeURIComponent(normArtist)}:${encodeURIComponent(normAlbum)}`;
 }
 
+const JA_COLLATOR = typeof Intl !== "undefined" && typeof Intl.Collator === "function"
+  ? new Intl.Collator("ja")
+  : { compare: (a, b) => String(a).localeCompare(String(b), "ja") };
+
+let _cachedAlbumsVer = -1;
+let _cachedAlbumsLen = -1;
+let _cachedAlbumsResult = null;
+
+/**
+ * ライブラリキャッシュバージョンに連動したメモ化版 groupTracksIntoAlbums
+ * （画面移動ごとの全曲再グループ化・ソート計算を O(1) に短縮）
+ * @param {Array<object>} tracks
+ * @param {number} version
+ * @returns {Array<object>}
+ */
+export function getCachedAlbums(tracks, version) {
+  if (
+    typeof version === "number" &&
+    version >= 0 &&
+    _cachedAlbumsResult &&
+    _cachedAlbumsVer === version &&
+    Array.isArray(tracks) &&
+    _cachedAlbumsLen === tracks.length
+  ) {
+    return _cachedAlbumsResult;
+  }
+  const result = groupTracksIntoAlbums(tracks);
+  if (typeof version === "number" && version >= 0 && Array.isArray(tracks)) {
+    _cachedAlbumsVer = version;
+    _cachedAlbumsLen = tracks.length;
+    _cachedAlbumsResult = result;
+  }
+  return result;
+}
+
 /**
  * アルバム内の曲順ソート比較関数
  * 1. discNo (未指定は Disc 1 扱い)
@@ -152,13 +187,13 @@ export function compareAlbumTracks(a, b) {
   // 3. title
   const titleA = String(a?.title || "").trim();
   const titleB = String(b?.title || "").trim();
-  const cmpTitle = titleA.localeCompare(titleB, "ja");
+  const cmpTitle = JA_COLLATOR.compare(titleA, titleB);
   if (cmpTitle !== 0) return cmpTitle;
 
   // 4. originalName
   const origA = String(a?.originalName || "").trim();
   const origB = String(b?.originalName || "").trim();
-  return origA.localeCompare(origB, "ja");
+  return JA_COLLATOR.compare(origA, origB);
 }
 
 /**
@@ -229,26 +264,26 @@ export function sortAlbums(albums, sortKey = "title-asc") {
 
   switch (sortKey) {
     case "title-desc":
-      return list.sort((a, b) => (b.title || "").localeCompare(a.title || "", "ja"));
+      return list.sort((a, b) => JA_COLLATOR.compare(b.title || "", a.title || ""));
     case "artist-asc":
       return list.sort((a, b) => {
-        const c = (a.albumArtist || "").localeCompare(b.albumArtist || "", "ja");
+        const c = JA_COLLATOR.compare(a.albumArtist || "", b.albumArtist || "");
         if (c !== 0) return c;
-        return (a.title || "").localeCompare(b.title || "", "ja");
+        return JA_COLLATOR.compare(a.title || "", b.title || "");
       });
     case "year-desc":
       return list.sort((a, b) => {
         const yA = parseInt(a.year, 10) || 0;
         const yB = parseInt(b.year, 10) || 0;
         if (yB !== yA) return yB - yA;
-        return (a.title || "").localeCompare(b.title || "", "ja");
+        return JA_COLLATOR.compare(a.title || "", b.title || "");
       });
     case "year-asc":
       return list.sort((a, b) => {
         const yA = parseInt(a.year, 10) || 99999;
         const yB = parseInt(b.year, 10) || 99999;
         if (yA !== yB) return yA - yB;
-        return (a.title || "").localeCompare(b.title || "", "ja");
+        return JA_COLLATOR.compare(a.title || "", b.title || "");
       });
     case "recent":
     case "added-desc":
@@ -256,10 +291,10 @@ export function sortAlbums(albums, sortKey = "title-asc") {
         const maxA = Math.max(0, ...a.tracks.map((t) => t.addedAt || 0));
         const maxB = Math.max(0, ...b.tracks.map((t) => t.addedAt || 0));
         if (maxB !== maxA) return maxB - maxA;
-        return (a.title || "").localeCompare(b.title || "", "ja");
+        return JA_COLLATOR.compare(a.title || "", b.title || "");
       });
     case "title-asc":
     default:
-      return list.sort((a, b) => (a.title || "").localeCompare(b.title || "", "ja"));
+      return list.sort((a, b) => JA_COLLATOR.compare(a.title || "", b.title || ""));
   }
 }

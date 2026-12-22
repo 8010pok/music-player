@@ -12,14 +12,14 @@
 
 import {
   getPlaylist,
-  getAllTracks,
+  getAllTracksCached,
   addTracksToPlaylist,
   removeTracksFromPlaylist,
 } from "../store/library-db.js";
 import { appState } from "../state.js";
 import { go, back } from "../router.js";
 import { toast, confirm, escapeHtml, escapeAttr } from "./components.js";
-import { getArtworkUrl } from "./artwork-cache.js";
+import { getFastArtworkUrl as getArtworkUrl } from "./artwork-cache.js";
 
 let playlist = null;
 let allTracks = [];
@@ -41,7 +41,7 @@ export async function mount(root) {
     back("playlists");
     return () => {};
   }
-  allTracks = await getAllTracks();
+  allTracks = await getAllTracksCached();
   // await(getPlaylist/getAllTracks)中に別ルートへ離脱していたら、共有 #view-root を
   //   上書きして遷移先ビューを壊さないよう描画せず抜ける(view-playlist と同じ離脱ガード)。
   //   ガードは購読/リスナ登録より前なのでリークも生じない。
