@@ -1,0 +1,329 @@
+/**
+ * test-ipad-playback-and-skip-guard.mjs
+ *
+ * iPad 実機報告の以下 2 件の修正を検証する単体テスト:
+ * 1. iPad プレイヤー画面で再生・停止しても音が鳴らない（無音アンロック WAV 残留・エラー/破棄ストリーム復帰）
+ * 2. 曲を再生中に勝手に次の曲へ飛ぶ（途中切断 ended ガード & onTimeUpdate 実測 duration 必須化）
+ */
+
+import { ok, strictEqual } from "node:assert";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+let passed = 0;
+
+function test(name, fn) {
+  fn();
+  passed++;
+  console.log(`  ✓ ${name}`);
+}
+
+async function asyncTest(name, fn) {
+  await fn();
+  passed++;
+  console.log(`  ✓ ${name}`);
+}
+
+class MockAudioElement {
+  constructor(id) {
+    this.id = id;
+    this._src = "";
+    this.paused = true;
+    this.ended = false;
+    this.loop = false;
+    this.muted = false;
+    this.volume = 1;
+    this.playbackRate = 1;
+    this.currentTime = 0;
+    this.duration = NaN;
+    this.readyState = 4;
+    this.networkState = 1;
+    this.error = null;
+    this.playCalls = 0;
+    this.pauseCalls = 0;
+    this.loadCalls = 0;
+    this.listeners = new Map();
+    this.playImpl = async () => {
+      this.paused = false;
+    };
+  }
+  get src() { return this._src; }
+  set src(v) { this._src = v || ""; }
+  get currentSrc() { return this._src; }
+  removeAttribute(name) {
+    if (name === "src") this._src = "";
+  }
+  setAttribute() {}
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type).add(fn);
+  }
+  removeEventListener(type, fn) {
+    this.listeners.get(type)?.delete(fn);
+  }
+  dispatchEvent(ev) {
+    const type = typeof ev === "string" ? ev : ev.type;
+    const eventObj = typeof ev === "string" ? { type } : ev;
+    Object.defineProperty(eventObj, "target", { value: this, configurable: true });
+    Object.defineProperty(eventObj, "currentTarget", { value: this, configurable: true });
+    for (const fn of [...(this.listeners.get(type) || [])]) {
+      fn(eventObj);
+    }
+    return true;
+  }
+  play() {
+    this.playCalls++;
+    return Promise.resolve().then(() => this.playImpl());
+  }
+  pause() {
+    this.pauseCalls++;
+    this.paused = true;
+  }
+  load() {
+    this.loadCalls++;
+  }
+}
+
+const mockMainEl = new MockAudioElement("audio-el");
+const mockStreamEl = new MockAudioElement("stream-audio-el");
+
+globalThis.window = {
+  location: { href: "https://example.com/#/player", origin: "https://example.com" },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  matchMedia: () => ({ matches: false }),
+};
+globalThis.document = {
+  hidden: false,
+  visibilityState: "visible",
+  getElementById: (id) => (id === "audio-el" ? mockMainEl : id === "stream-audio-el" ? mockStreamEl : null),
+  createElement: () => ({ style: {}, appendChild() {}, remove() {} }),
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  body: { appendChild() {} },
+};
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    platform: "MacIntel",
+    maxTouchPoints: 5,
+    onLine: true,
+    audioSession: { type: "auto" },
+    mediaSession: {
+      playbackState: "none",
+      metadata: null,
+      setActionHandler() {},
+      setPositionState() {},
+    },
+  },
+  configurable: true,
+});
+globalThis.MediaMetadata = class MediaMetadata {
+  constructor(init) { Object.assign(this, init); }
+};
+if (!globalThis.URL.createObjectURL) {
+  let u = 0;
+  globalThis.URL.createObjectURL = () => `blob:https://example.com/mock-${++u}`;
+  globalThis.URL.revokeObjectURL = () => {};
+}
+
+const { appState } = await import("../js/state.js");
+const { putMemoryBlob } = await import("../js/store/library-db.js");
+const {
+  _setAudioElementsForTest,
+  beginPlaybackSession,
+  getCurrentPlaybackSession,
+  togglePlay,
+  executePlay,
+  detectPrematureEnded,
+  setQueueAndPlay,
+  isAudioElementPlayingSilentPrimer,
+} = await import("../js/player/audio-engine.js");
+
+_setAudioElementsForTest(mockMainEl, mockStreamEl);
+
+console.log("=== 1. iPad プレイヤー画面の再生・停止 無音バグ修正の検証 ===");
+
+await asyncTest("1-1. 無音アンロック WAV が src に残留していても togglePlay() で実音源を loadAndPlay すること", async () => {
+  const track = { id: "ipad-silent-1", title: "FLAC Song", duration: 240, format: "flac" };
+  putMemoryBlob(track.id, new Blob(["fLaC-mock-data"], { type: "audio/flac" }));
+  appState.set({ currentTrack: track, duration: 240, currentTime: 35, isPlaying: false, playbackStatus: "paused" });
+
+  // 初回 pointerdown アンロック直後を模擬: SILENT_AUDIO_URI が src に入り、まだ再生中(!paused)
+  mockMainEl.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=";
+  mockMainEl.paused = false;
+  mockMainEl.loop = true;
+  mockMainEl.pauseCalls = 0;
+  mockMainEl.playCalls = 0;
+  ok(isAudioElementPlayingSilentPrimer(mockMainEl), "silent primer must be detected");
+
+  await togglePlay();
+
+  strictEqual(mockMainEl.pauseCalls, 0, "togglePlay must NOT pause when only silent primer is playing");
+  ok(mockMainEl.src.startsWith("blob:"), `real track blob URL must be loaded, got: ${mockMainEl.src}`);
+  strictEqual(mockMainEl.loop, false, "loop must be disabled for real playback");
+  ok(mockMainEl.playCalls >= 1, "real track play() must be invoked");
+});
+
+await asyncTest("1-2. 無音アンロック WAV が再生完了(paused=true)で残留していても executePlay() が実音源をロードすること", async () => {
+  const track = { id: "ipad-silent-2", title: "FLAC Song 2", duration: 200, format: "flac" };
+  putMemoryBlob(track.id, new Blob(["fLaC-mock-data-2"], { type: "audio/flac" }));
+  appState.set({ currentTrack: track, duration: 200, currentTime: 18, isPlaying: false, playbackStatus: "paused" });
+
+  mockMainEl.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=";
+  mockMainEl.paused = true;
+  mockMainEl.ended = true;
+  mockMainEl.currentTime = 0.1;
+  mockMainEl.playCalls = 0;
+
+  const okRes = await executePlay({ fromUserGesture: true });
+  strictEqual(okRes, true, "executePlay must succeed by loading the real track");
+  ok(mockMainEl.src.startsWith("blob:"), `real track blob URL must replace silent WAV, got: ${mockMainEl.src}`);
+  strictEqual(mockMainEl.currentTime, 18, "saved playback position must be restored");
+  mockMainEl.ended = false;
+});
+
+await asyncTest("1-3. セッションが error 状態や ended/muted の要素でもユーザー操作の再生で自動復旧すること", async () => {
+  const track = { id: "ipad-recover-3", title: "Recover Track", duration: 180, format: "flac" };
+  putMemoryBlob(track.id, new Blob(["fLaC-mock-data-3"], { type: "audio/flac" }));
+  appState.set({ currentTrack: track, duration: 180, currentTime: 64, isPlaying: false, playbackStatus: "error" });
+
+  const oldSession = beginPlaybackSession(track, 0, 0);
+  oldSession.activeElement = mockMainEl;
+  oldSession.playbackStatus = "error";
+  mockMainEl.src = "blob:https://example.com/stale-dead";
+  mockMainEl.currentTime = 0;
+  mockMainEl.paused = true;
+  mockMainEl.muted = true;
+  mockMainEl.playCalls = 0;
+
+  const res = await executePlay({ fromUserGesture: true });
+  strictEqual(res, true, "executePlay must recover errored session on user gesture");
+  ok(getCurrentPlaybackSession() !== oldSession, "recovery must start a fresh session");
+  ok(mockMainEl.src.startsWith("blob:") && mockMainEl.src !== "blob:https://example.com/stale-dead", "fresh blob URL must be loaded");
+  strictEqual(mockMainEl.currentTime, 64, "must resume from saved position");
+  mockMainEl.muted = false;
+});
+
+await asyncTest("1-4. 再生要素の play() が破棄エラー等で失敗してもユーザー操作時は loadAndPlay で復帰すること", async () => {
+  const track = { id: "ipad-recover-4", title: "Recover On Reject", duration: 210, format: "flac" };
+  putMemoryBlob(track.id, new Blob(["fLaC-mock-data-4"], { type: "audio/flac" }));
+  appState.set({ currentTrack: track, duration: 210, currentTime: 50, isPlaying: false, playbackStatus: "paused" });
+
+  const session = beginPlaybackSession(track, 0, 0);
+  session.activeElement = mockMainEl;
+  session.sourceType = "cached_blob";
+  mockMainEl.src = "blob:https://example.com/broken-src";
+  mockMainEl.currentTime = 50;
+  mockMainEl.paused = true;
+  mockMainEl.readyState = 4;
+  mockMainEl.networkState = 1;
+  mockMainEl.ended = false;
+  let calls = 0;
+  mockMainEl.playImpl = async () => {
+    calls++;
+    if (calls === 1) {
+      const e = new Error("The media resource was evicted");
+      e.name = "NotSupportedError";
+      throw e;
+    }
+    mockMainEl.paused = false;
+  };
+
+  const res = await executePlay({ fromUserGesture: true });
+  strictEqual(res, true, "executePlay must recover via loadAndPlay on non-NotAllowedError rejection");
+  ok(getCurrentPlaybackSession() !== session, "must create a fresh recovery session");
+  mockMainEl.playImpl = async () => { mockMainEl.paused = false; };
+});
+
+console.log("=== 2. 再生中の勝手な次曲スキップ防止の検証 ===");
+
+test("2-1. detectPrematureEnded: 曲の途中での ended を正確に検出し、正常終了や短尺曲は通過させること", () => {
+  // Drive ストリーミング中: 240秒の曲の 65秒で切断
+  const resMidStream = detectPrematureEnded(
+    { currentTime: 65, duration: 240 },
+    { id: "gd-1", duration: 240 },
+    { sourceType: "drive_proxy_stream" }
+  );
+  strictEqual(resMidStream.premature, true, "65s / 240s on stream must be detected as premature");
+
+  // ローカル FLAC: 210秒の曲の 80秒で異常 ended
+  const resMidLocal = detectPrematureEnded(
+    { currentTime: 80, duration: 210 },
+    { id: "loc-1", duration: 210 },
+    { sourceType: "cached_blob" }
+  );
+  strictEqual(resMidLocal.premature, true, "80s / 210s on local blob must be detected as premature");
+
+  // 正常終了: 240秒の曲の 239.2秒
+  const resNormal = detectPrematureEnded(
+    { currentTime: 239.2, duration: 240 },
+    { id: "gd-1", duration: 240 },
+    { sourceType: "drive_proxy_stream" }
+  );
+  strictEqual(resNormal.premature, false, "239.2s / 240s is a genuine track end");
+
+  // 短尺曲 (10秒)
+  const resShort = detectPrematureEnded(
+    { currentTime: 4, duration: 10 },
+    { id: "short-1", duration: 10 },
+    { sourceType: "cached_blob" }
+  );
+  strictEqual(resShort.premature, false, "Short tracks (<15s) must not trigger premature guard");
+
+  // ローカルファイルで DB メタデータの duration だけが過大(240s)で実尺は 90s の場合
+  const resRealShort = detectPrematureEnded(
+    { currentTime: 89.5, duration: 90 },
+    { id: "loc-2", duration: 240 },
+    { sourceType: "cached_blob" }
+  );
+  strictEqual(resRealShort.premature, false, "Local blob uses real audioEl.duration (90s), not stale metadata");
+
+  // 再生未進行 (cur=0) は誤検知しない
+  const resZero = detectPrematureEnded(
+    { currentTime: 0, duration: 200 },
+    { id: "loc-3", duration: 200 },
+    { sourceType: "cached_blob" }
+  );
+  strictEqual(resZero.premature, false, "cur=0 must not trigger premature guard");
+});
+
+await asyncTest("2-2. 再生中に途中位置で ended が発火しても次の曲へ飛ばず、同じ曲の同位置から復帰すること", async () => {
+  const trackA = { id: "skip-guard-a", title: "Track A", duration: 240, format: "flac" };
+  const trackB = { id: "skip-guard-b", title: "Track B", duration: 200, format: "flac" };
+  putMemoryBlob(trackA.id, new Blob(["fLaC-A"], { type: "audio/flac" }));
+  putMemoryBlob(trackB.id, new Blob(["fLaC-B"], { type: "audio/flac" }));
+
+  await setQueueAndPlay([trackA, trackB], 0);
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Track A の 72秒地点で再生中に異常 ended が発火した状況を再現
+  const sess = beginPlaybackSession(trackA, 0, 0);
+  sess.activeElement = mockMainEl;
+  sess.sourceType = "cached_blob";
+  mockMainEl.src = "blob:https://example.com/track-a";
+  mockMainEl.duration = 240;
+  mockMainEl.currentTime = 72.4;
+  mockMainEl.paused = false;
+  appState.set({ currentTrack: trackA, duration: 240, currentTime: 72.4, isPlaying: true });
+
+  mockMainEl.dispatchEvent(new Event("ended"));
+  await new Promise((r) => setTimeout(r, 20));
+
+  strictEqual(appState.get().currentTrack?.id, trackA.id, "Must NOT skip to Track B on premature ended at 72.4s/240s");
+  ok(Math.abs((appState.get().currentTime || 0) - 72.4) < 1, "Must preserve resume position (~72.4s)");
+});
+
+test("2-3. onTimeUpdate の終端フォールバックは実測 audioEl.duration (realAudioDur > 0 && isAcceptable) を必須とすること", () => {
+  const aeCode = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf-8");
+  const idx = aeCode.indexOf("const endThreshold = Math.min(0.40");
+  ok(idx > 0, "endThreshold must exist in onTimeUpdate");
+  const condBlock = aeCode.slice(Math.max(0, idx - 400), idx);
+  ok(condBlock.includes("realAudioDur > 0"), "onTimeUpdate fallback must require realAudioDur > 0");
+  ok(condBlock.includes("isAcceptable"), "onTimeUpdate fallback must require isAcceptable");
+});
+
+console.log(`\niPad Playback & Skip Guard テスト: ${passed} 件 PASSED ✓`);
+process.exit(0);

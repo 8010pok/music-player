@@ -1633,6 +1633,8 @@ const state = {
   lastSessionSaveAt: 0,   // 再生セッション状態の localStorage 自動保存スロットリング用
   isWaitingOrStalled: false, // バッファリング中または stall 状態
   isSeeking: false,          // シーク操作中フラグ
+  prematureEndRecoveryTrackId: null, // 途中切断 ended からの自動復帰対象トラックID
+  prematureEndRecoveryCount: 0,      // 同一トラックの途中切断 ended 自動復帰試行回数
 };
 
 // スリープタイマー管理 (オフ / 15分 / 30分 / 60分 / 曲終了時)
@@ -2060,6 +2062,9 @@ function handlePlaybackFinalFailure(attemptId, track, error, extra = {}) {
   }
   const curEl = getAudioElement();
   try { curEl.pause(); } catch {}
+  if (curEl && isAudioElementPlayingSilentPrimer(curEl)) {
+    try { curEl.loop = false; curEl.removeAttribute("src"); } catch {}
+  }
 
   const session = activePlaybackSession;
   const diag = generatePlaybackDiagnostics(session, track, error, extra);
@@ -2785,22 +2790,33 @@ function createSilentWavDataUri() {
 const SILENT_AUDIO_URI = createSilentWavDataUri();
 
 let audioElementsUnlocked = false;
+const unlockedAudioElements = new WeakSet();
 
 /**
  * ユーザーの最初の操作（pointerdown / click / keydown）で
  * mainAudioEl と streamAudioEl の両方を安全にアンロックする（iOS Safari Autoplay解除）
  */
 export function unlockAudioElementsOnUserGesture() {
-  if (audioElementsUnlocked) return;
-  audioElementsUnlocked = true;
   setupAudioSession();
 
   const elements = [mainAudioEl, streamAudioEl].filter(Boolean);
+  if (elements.length === 0) return;
+
+  let allHandled = true;
   for (const el of elements) {
-    if (!el.paused && el.src && !el.src.startsWith("data:audio/wav")) continue;
-    if (state.transitioning) continue;
+    if (unlockedAudioElements.has(el)) continue;
+    if (!el.paused && el.src && !el.src.startsWith("data:audio/wav")) {
+      unlockedAudioElements.add(el);
+      continue;
+    }
+    if (state.transitioning) {
+      allHandled = false;
+      continue;
+    }
+    unlockedAudioElements.add(el);
     try {
       if (!el.src || el.src === "" || el.src.startsWith("data:audio/wav")) {
+        el.loop = false;
         el.src = SILENT_AUDIO_URI;
       }
       const p = el.play();
@@ -2808,6 +2824,9 @@ export function unlockAudioElementsOnUserGesture() {
         p.catch(() => {});
       }
     } catch (_) {}
+  }
+  if (allHandled) {
+    audioElementsUnlocked = true;
   }
 }
 
@@ -3691,6 +3710,7 @@ export async function executePlay(options = {}) {
   }
 
   const fromVisibilityResume = Boolean(options && options.fromVisibilityResume);
+  const fromUserGesture = Boolean(options && options.fromUserGesture);
   if (state.externalPlayInFlight && !fromVisibilityResume) {
     return false;
   }
@@ -3698,7 +3718,10 @@ export async function executePlay(options = {}) {
   if (activePlaybackSession) {
     activePlaybackSession.lastMediaSessionAction = "play";
   }
-  recordSessionDiagEvent("media_session_play_received", fromVisibilityResume ? "source=visibility_resume" : "source=media_session");
+  recordSessionDiagEvent(
+    "media_session_play_received",
+    fromVisibilityResume ? "source=visibility_resume" : (fromUserGesture ? "source=user_gesture" : "source=media_session")
+  );
 
   const curTrack = appState.get().currentTrack;
   if (!curTrack) {
@@ -3712,21 +3735,22 @@ export async function executePlay(options = {}) {
   const targetSessionId = session ? session.sessionId : null;
   const curEl = (session && session.activeElement) ? session.activeElement : (activeAudioEl || getAudioElement());
 
-  // ★ 再生ボタン押下時、Session が stale または要素にエラーがある場合は古い壊れた src へ play() せず、
+  // ★ 再生ボタン押下時、Session が stale または要素・セッションにエラーがある場合は古い壊れた src へ play() せず、
   //   新 Session かつ退避された再生位置から loadAndPlay で安全に準備・再生する
   const isCurElErrored = Boolean(curEl && curEl.error);
   const isSessionStale = Boolean(session && session.isStale);
+  const isSessionErrored = Boolean(session && session.playbackStatus === "error");
 
-  if (isSessionStale || isCurElErrored) {
+  if (isSessionStale || isCurElErrored || (fromUserGesture && isSessionErrored)) {
     if (pendingDriveResume && pendingDriveResume.trackId === curTrack.id) {
       primeAudioElement();
       const resumeTime = pendingDriveResume.time || appState.get().currentTime || 0;
       await loadAndPlay(curTrack, { startTime: resumeTime });
       return true;
     }
-    if (isCurElErrored && !state.transitioning) {
+    if ((isCurElErrored || (fromUserGesture && isSessionErrored)) && !state.transitioning) {
       primeAudioElement();
-      const resumeTime = appState.get().currentTime || 0;
+      const resumeTime = resolveSafeResumePosition(curEl, curTrack);
       await loadAndPlay(curTrack, { startTime: resumeTime });
       return true;
     }
@@ -3738,18 +3762,35 @@ export async function executePlay(options = {}) {
   const elName = curEl === streamAudioEl ? "streamAudioEl" : "mainAudioEl";
   recordSessionDiagEvent("media_session_play_active_element_resolved", elName);
 
-  // 要素に src / currentSrc が一切ない場合は、保存位置から loadAndPlay で復帰する。
-  // 起動時のセッション復元直後（セッションなし）に加え、セッションが残っていても
-  // 要素の読み込みだけ落ちた場合（iOS が放置中にメディアリソースを破棄した場合など）
-  // も対象とする。従来は後者で何もせず終了し、再生ボタンで二度と復帰できなかった。
+  // 要素に実音源 src / currentSrc が無い場合（初回アンロックの無音 WAV しか残っていない場合を含む）、
+  // またはユーザー操作時に要素が終了済み・リソース破棄済み (iPad/iOS 放置や中継セッション失効) の場合は、
+  // 保存位置から loadAndPlay で安全に復帰する。
   // 別トラックへの遷移中（state.transitioning）は競合を避けて対象外とする。
-  const hasLoadedSrc = Boolean(curEl.src || curEl.currentSrc || (!session && state.currentObjectUrl));
+  const isSilentPrimer = isAudioElementPlayingSilentPrimer(curEl);
+  const hasRealSrc = Boolean((curEl.src || curEl.currentSrc) && !isSilentPrimer);
+  const isEvictedOrEnded = Boolean(
+    fromUserGesture &&
+    hasRealSrc &&
+    (
+      curEl.networkState === 3 ||
+      curEl.ended ||
+      (
+        session?.sourceType === "drive_proxy_stream" &&
+        (curEl.readyState === 0 || (typeof isDriveStreamSessionReady === "function" && !isDriveStreamSessionReady()))
+      )
+    )
+  );
+  const hasLoadedSrc = Boolean((hasRealSrc && !isEvictedOrEnded) || (!session && state.currentObjectUrl && !isSilentPrimer));
   if (!hasLoadedSrc) {
-    if (!session || (pendingDriveResume && pendingDriveResume.trackId === curTrack.id) || !state.transitioning) {
+    if (!session || isSilentPrimer || (pendingDriveResume && pendingDriveResume.trackId === curTrack.id) || !state.transitioning) {
       primeAudioElement();
-      const startSec = (pendingDriveResume && pendingDriveResume.trackId === curTrack.id)
-        ? (pendingDriveResume.time || 0)
-        : (appState.get().currentTime || 0);
+      const startSec = (!isSilentPrimer && curEl.ended)
+        ? 0
+        : (
+          (pendingDriveResume && pendingDriveResume.trackId === curTrack.id)
+            ? (pendingDriveResume.time || 0)
+            : (isSilentPrimer ? (appState.get().currentTime || 0) : (resolveSafeResumePosition(curEl, curTrack) || appState.get().currentTime || 0))
+        );
       await loadAndPlay(curTrack, { startTime: startSec });
       return true;
     }
@@ -3774,6 +3815,8 @@ export async function executePlay(options = {}) {
 
   state.externalPlayInFlight = true;
   try {
+    setupAudioSession();
+
     // ★ 要件 # 6: mainAudioEl の場合のみ既存 AudioContext の状態を確認・resume
     //   streamAudioEl (Range中継等) の場合は AudioContext を一切操作しない
     if (curEl === mainAudioEl) {
@@ -3814,6 +3857,13 @@ export async function executePlay(options = {}) {
     }
 
     // play() 呼び出し前: playbackState を playing へしない（paused のまま維持）
+    // 無音・ループ残留を防ぎ、iPad / iOS でも確実に音が出る状態を整える
+    try { if (curEl.loop) curEl.loop = false; } catch {}
+    try { if (curEl.muted) curEl.muted = false; } catch {}
+    if (typeof curEl.volume === "number" && curEl.volume === 0 && state.userVolume > 0) {
+      applyTrackVolume(curEl, curTrack);
+    }
+
     state.userPausedExplicitly = false;
     if (session) {
       session.waitingForExternalPlaying = true;
@@ -3843,6 +3893,16 @@ export async function executePlay(options = {}) {
     recordSessionDiagEvent("media_session_play_rejected", rejectInfo);
     console.warn("[audio-engine] play 失敗", rejectInfo);
 
+    // ユーザー明示操作で NotAllowedError 以外の失敗（期限切れストリームや破棄済み要素等）が
+    // 発生した場合は、死んだ要素のまま放置せず現在位置から安全に loadAndPlay で再構築する
+    if (fromUserGesture && err?.name !== "NotAllowedError" && !state.transitioning && curTrack) {
+      const resumePos = resolveSafeResumePosition(curEl, curTrack);
+      state.externalPlayInFlight = false;
+      primeAudioElement();
+      await loadAndPlay(curTrack, { startTime: resumePos });
+      return true;
+    }
+
     const isConstraintError = err?.name === "NotAllowedError" || err?.name === "AbortError";
     if (isConstraintError) {
       if (!fromVisibilityResume) {
@@ -3866,15 +3926,16 @@ export async function executePlay(options = {}) {
 /**
  * 再生ボタン or 「play」アクションハンドラ用のトグル。
  * - currentTrack が無い場合はライブラリ先頭曲を自動再生（mp3player 互換）
- * - 既に paused なら play、playing なら pause
+ * - 既に paused なら play、playing なら pause（無音アンロックWAVは再生中扱いしない）
  * - 起動時のセッション復元直後など src 未ロード状態の場合は、保存された秒数から再生開始
  */
 export async function togglePlay() {
   const curEl = getAudioElement();
-  if (curEl && !curEl.paused) {
+  const isPlayingRealAudio = Boolean(curEl && !curEl.paused && !isAudioElementPlayingSilentPrimer(curEl));
+  if (isPlayingRealAudio) {
     executePause();
   } else {
-    await executePlay();
+    await executePlay({ fromUserGesture: true });
   }
 }
 
@@ -4399,6 +4460,9 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
             // ユーザーがキャンセルした場合は勝手に次曲へスキップせず停止状態で待機
             if (myToken === state.transitionToken) {
               state.transitioning = false;
+              if (audioEl && isAudioElementPlayingSilentPrimer(audioEl)) {
+                try { audioEl.pause(); audioEl.loop = false; audioEl.removeAttribute("src"); } catch {}
+              }
               session.playbackStatus = "paused";
               appState.set({ isPlaying: false, loadingTrackId: null, playbackStatus: "paused" });
               if (navigator.mediaSession) {
@@ -4500,6 +4564,9 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
         console.warn("[audio-engine] Drive ストリーム準備失敗:", driveErr);
         if (myToken === state.transitionToken) {
           state.transitioning = false;
+          if (audioEl && isAudioElementPlayingSilentPrimer(audioEl)) {
+            try { audioEl.pause(); audioEl.loop = false; audioEl.removeAttribute("src"); } catch {}
+          }
           if (pub.driveProxyStreamEnabled) {
             const lastDiag = typeof getLastDriveSessionDiagnostic === "function" ? getLastDriveSessionDiagnostic() : null;
             const classification = classifyDriveStreamError(driveErr, {
@@ -5104,6 +5171,8 @@ function onTimeUpdate() {
     !state.transitioning &&
     !state.isSeeking &&
     !state.isWaitingOrStalled &&
+    realAudioDur > 0 &&
+    isAcceptable &&
     isFinite(dur) &&
     dur > 0 &&
     !audioEl.paused &&
@@ -5190,12 +5259,108 @@ function onTimeUpdate() {
   }
 }
 
+const MAX_PREMATURE_END_RETRIES = 2;
+
+/**
+ * 曲の途中でストリーミング切断や iPadOS / iOS WebKit の異常 EOF により
+ * 本来の終端より大幅に手前で ended が誤発火したかを判定する。
+ * @param {HTMLAudioElement|null} el
+ * @param {object|null} track
+ * @param {PlaybackSession|null} session
+ * @returns {{ premature: boolean, currentTime: number, expectedDuration: number }}
+ */
+export function detectPrematureEnded(el, track, session) {
+  const cur = (el && typeof el.currentTime === "number" && isFinite(el.currentTime)) ? el.currentTime : 0;
+  if (cur < 1.0) {
+    // 再生未進行状態は誤検知しない
+    return { premature: false, currentTime: cur, expectedDuration: 0 };
+  }
+  const elDur = (el && typeof el.duration === "number" && isFinite(el.duration) && el.duration > 0) ? el.duration : 0;
+  const trackDur = (track && typeof track.duration === "number" && isFinite(track.duration) && track.duration > 0 && !isSuspectPartialHeaderDuration(track))
+    ? track.duration
+    : 0;
+  const isStreaming = Boolean(
+    state.isDirectStream ||
+    session?.sourceType === "drive_proxy_stream" ||
+    session?.sourceType === "drive_stream"
+  );
+  // ストリーミング中は audioEl.duration と track.duration の大きい方を基準とし、
+  // ローカル/キャッシュ Blob はブラウザが全バイトを保持しているため audioEl.duration を優先する
+  const expectedDur = isStreaming
+    ? Math.max(elDur, trackDur)
+    : (elDur > 0 ? elDur : trackDur);
+
+  if (expectedDur < 15) {
+    return { premature: false, currentTime: cur, expectedDuration: expectedDur };
+  }
+  // 終端より 5秒以上 かつ 全体の 5%以上 手前で ended が発火した場合は途中切断と判定
+  const margin = Math.max(5, expectedDur * 0.05);
+  const premature = cur < expectedDur - margin;
+  return { premature, currentTime: cur, expectedDuration: expectedDur };
+}
+
 function onEnded() {
   if (activePlaybackSession && activePlaybackSession.isStale) return;
   if (state.transitioning) return;
   if (audioEl.src && audioEl.src.startsWith("data:audio/wav")) return;
 
   const session = activePlaybackSession;
+  const curEl = getAudioElement();
+  const curTrack = appState.get().currentTrack;
+
+  // ★ 途中切断ガード: ストリーミング途切れや iPadOS/iOS WebKit の異常 EOF で
+  //   曲の途中に ended が発火した場合、勝手に次の曲へ飛ばさず同位置から自動復帰する
+  if (!state.userPausedExplicitly && curTrack) {
+    const prematureCheck = detectPrematureEnded(curEl, curTrack, session);
+    if (prematureCheck.premature) {
+      const resumePos = prematureCheck.currentTime;
+      console.warn(
+        `[audio-engine] 曲の途中 (${resumePos.toFixed(1)}s / ${prematureCheck.expectedDuration.toFixed(1)}s) で ended を検知したため次曲スキップを抑止します:`,
+        curTrack.id
+      );
+      recordSessionDiagEvent(
+        "premature_ended_detected",
+        `pos=${resumePos.toFixed(1)}s/${prematureCheck.expectedDuration.toFixed(1)}s`
+      );
+      if (state.prematureEndRecoveryTrackId !== curTrack.id) {
+        state.prematureEndRecoveryTrackId = curTrack.id;
+        state.prematureEndRecoveryCount = 0;
+      }
+      if (state.prematureEndRecoveryCount < MAX_PREMATURE_END_RETRIES) {
+        state.prematureEndRecoveryCount++;
+        if (session) session.isStale = true;
+        loadAndPlay(curTrack, { startTime: resumePos }).catch((err) => {
+          console.warn("[audio-engine] 途中切断 ended からの自動復帰失敗:", err);
+        });
+        return;
+      }
+      // リトライ上限超過: 勝手に次曲へ飛ばさず、現在位置で一時停止してユーザーへ通知
+      if (session) {
+        session.isStale = true;
+        session.playbackStatus = "paused";
+      }
+      state.userPausedExplicitly = true;
+      appState.set({
+        isPlaying: false,
+        loadingTrackId: null,
+        playbackStatus: "paused",
+        currentTime: resumePos,
+      });
+      if (navigator.mediaSession) {
+        try { navigator.mediaSession.playbackState = "paused"; } catch {}
+      }
+      updateMediaPositionState({ position: resumePos, duration: prematureCheck.expectedDuration });
+      saveSessionState();
+      try {
+        toast("再生が途中で中断されました。再生ボタンで続きから再開できます", "info", 5000);
+      } catch {}
+      return;
+    }
+  }
+
+  state.prematureEndRecoveryTrackId = null;
+  state.prematureEndRecoveryCount = 0;
+
   if (session) {
     if (session.endedHandled && session.nextTransitionStarted) return;
     session.endedHandled = true;
