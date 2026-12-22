@@ -1516,21 +1516,14 @@ export async function fetchDriveAudioBlob(fileId, { onProgress, maxRetries = 3, 
         }
         try { onProgress(loaded, total || loaded); } catch (_) {}
 
-        let contentType = res.headers.get("Content-Type") || "audio/mpeg";
+        let contentType = res.headers.get("Content-Type") || "";
         const rawBlob = new Blob(chunks, { type: contentType });
-        const isFlac = await checkBlobFlac(rawBlob);
-        if (isFlac) {
-          return new Blob(chunks, { type: "audio/flac" });
-        }
-        return rawBlob;
+        return await normalizeFetchedDriveAudioBlob(rawBlob, contentType);
       }
 
-      let resBlob = await res.blob();
-      const isFlac = await checkBlobFlac(resBlob);
-      if (isFlac && resBlob.type !== "audio/flac") {
-        resBlob = new Blob([resBlob], { type: "audio/flac" });
-      }
-      return resBlob;
+      const contentType = res.headers.get("Content-Type") || "";
+      const resBlob = await res.blob();
+      return await normalizeFetchedDriveAudioBlob(resBlob, contentType);
     } catch (err) {
       lastError = err;
       if (err.name === "AbortError" || signal?.aborted) {
@@ -1574,6 +1567,85 @@ export async function checkBlobFlac(blob) {
   } catch {
     return false;
   }
+}
+
+/**
+ * 先頭バイト列のマジックナンバーから音声 MIME タイプを推定する。
+ * Google Drive API が application/octet-stream 等を返した際に iOS Safari が
+ * MEDIA_ERR_SRC_NOT_SUPPORTED (code=4) で再生拒否するのを防ぐ。
+ * @param {Uint8Array|ArrayBuffer} bytes
+ * @returns {string|null}
+ */
+export function detectAudioMimeFromMagic(bytes) {
+  if (!bytes) return null;
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (arr.length < 4) return null;
+  // FLAC: "fLaC"
+  if (arr[0] === 0x66 && arr[1] === 0x4c && arr[2] === 0x61 && arr[3] === 0x43) return "audio/flac";
+  // MP3: "ID3" or MPEG frame sync (0xFF 0xE0+)
+  if (
+    (arr[0] === 0x49 && arr[1] === 0x44 && arr[2] === 0x33) ||
+    (arr[0] === 0xff && (arr[1] & 0xe0) === 0xe0)
+  ) {
+    return "audio/mpeg";
+  }
+  // WAV: "RIFF....WAVE"
+  if (
+    arr.length >= 12 &&
+    arr[0] === 0x52 && arr[1] === 0x49 && arr[2] === 0x46 && arr[3] === 0x46 &&
+    arr[8] === 0x57 && arr[9] === 0x41 && arr[10] === 0x56 && arr[11] === 0x45
+  ) {
+    return "audio/wav";
+  }
+  // OGG: "OggS"
+  if (arr[0] === 0x4f && arr[1] === 0x67 && arr[2] === 0x67 && arr[3] === 0x53) return "audio/ogg";
+  // MP4 / M4A: bytes 4..7 === "ftyp"
+  if (arr.length >= 8 && arr[4] === 0x66 && arr[5] === 0x74 && arr[6] === 0x79 && arr[7] === 0x70) {
+    return "audio/mp4";
+  }
+  return null;
+}
+
+/**
+ * 取得した Google Drive Blob を検証し、空データ・HTML/JSON エラーページを拒否しつつ
+ * iOS Safari が再生可能な正しい audio/* MIME タイプへ正規化する。
+ * @param {Blob} blob
+ * @param {string} [headerContentType=""]
+ * @returns {Promise<Blob>}
+ */
+async function normalizeFetchedDriveAudioBlob(blob, headerContentType = "") {
+  if (!blob || blob.size === 0) {
+    throw new Error("Google Drive から空の音源データが返されました");
+  }
+  const rawCt = String(blob.type || headerContentType || "").split(";")[0].trim().toLowerCase();
+  if (rawCt.includes("text/html") || rawCt.includes("application/json")) {
+    throw new Error("Google Drive から音声ではないデータ（エラーページ等）が返されました");
+  }
+  let headBytes = null;
+  try {
+    const ab = await blob.slice(0, 64).arrayBuffer();
+    headBytes = new Uint8Array(ab);
+  } catch {}
+  if (headBytes && headBytes.length >= 4) {
+    // HTML や JSON エラー応答が octet-stream で紛れ込んだ場合を弾く
+    let headStr = "";
+    for (let i = 0; i < Math.min(headBytes.length, 32); i++) {
+      headStr += String.fromCharCode(headBytes[i]);
+    }
+    const trimmed = headStr.trimStart().toLowerCase();
+    if (trimmed.startsWith("<!doctype") || trimmed.startsWith("<html") || trimmed.startsWith('{"error"')) {
+      throw new Error("Google Drive から音声ではないデータ（エラーページ等）が返されました");
+    }
+  }
+
+  const magicMime = headBytes ? detectAudioMimeFromMagic(headBytes) : null;
+  if (magicMime && blob.type !== magicMime) {
+    return new Blob([blob], { type: magicMime });
+  }
+  if (!rawCt || rawCt === "application/octet-stream" || rawCt === "binary/octet-stream") {
+    return new Blob([blob], { type: magicMime || "audio/mpeg" });
+  }
+  return blob;
 }
 
 /**

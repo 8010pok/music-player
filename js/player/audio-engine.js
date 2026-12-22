@@ -21,7 +21,7 @@
  */
 
 import { appState } from "../state.js";
-import { getBlob, saveBlob, getTrack, getMemoryBlob, hasCachedBlob, cacheDriveTrackInBackground, isSuspectPartialHeaderDuration, recordHistory, updateTrack, getAllTracks } from "../store/library-db.js";
+import { getBlob, saveBlob, getTrack, getMemoryBlob, putMemoryBlob, evictMemoryBlob, deleteCachedBlob, hasCachedBlob, cacheDriveTrackInBackground, isSuspectPartialHeaderDuration, recordHistory, updateTrack, getAllTracks } from "../store/library-db.js";
 import {
   applyEffectsSetting,
   applyEqGains,
@@ -62,6 +62,7 @@ import {
   driveFileIdFromTrackId,
   isFlacMagic,
   checkBlobFlac,
+  detectAudioMimeFromMagic,
   getDriveStreamSessionStatus,
   isDriveStreamSessionReady,
   getLastSilentRefreshFailure,
@@ -154,6 +155,75 @@ export function isFlacTrack(track) {
   const mime = String(track.mime || track.mimeType || track.type || "").toLowerCase();
   if (mime.includes("flac")) return true;
   return false;
+}
+
+const EXT_TO_AUDIO_MIME = {
+  mp3: "audio/mpeg",
+  flac: "audio/flac",
+  m4a: "audio/mp4",
+  mp4: "audio/mp4",
+  aac: "audio/aac",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/opus",
+  webm: "audio/webm",
+};
+
+/**
+ * トラック情報から iOS/iPadOS Safari が確実に認識できる audio/* MIME タイプを解決する。
+ * @param {object|null} track
+ * @returns {string}
+ */
+export function resolvePlayableAudioMime(track) {
+  const rawMime = String(track?.mime || track?.mimeType || "").split(";")[0].trim().toLowerCase();
+  if (rawMime.startsWith("audio/") && rawMime !== "audio/octet-stream") {
+    return rawMime;
+  }
+  const ext = getTrackExtension(track);
+  if (ext && EXT_TO_AUDIO_MIME[ext]) {
+    return EXT_TO_AUDIO_MIME[ext];
+  }
+  if (isFlacTrack(track)) return "audio/flac";
+  return "audio/mpeg";
+}
+
+/**
+ * Blob の MIME タイプが欠落または application/octet-stream の場合に正しい audio/* へ補正する。
+ * （iOS/iPadOS WebKit は octet-stream や空 MIME の blob: URL を MEDIA_ERR_SRC_NOT_SUPPORTED で拒否するため）
+ * @param {Blob|null} blob
+ * @param {object|null} [track]
+ * @returns {Blob|null}
+ */
+export function ensurePlayableAudioBlob(blob, track = null) {
+  if (!blob) return null;
+  if (typeof blob.size === "number" && blob.size <= 0) return null;
+  const curType = String(blob.type || "").split(";")[0].trim().toLowerCase();
+  if (curType.startsWith("audio/") && curType !== "audio/octet-stream") {
+    return blob;
+  }
+  // HTML / JSON エラー応答が誤ってキャッシュされていた場合は再生不可として弾く
+  if (curType.includes("text/html") || curType.includes("application/json")) {
+    return null;
+  }
+  const fixedMime = resolvePlayableAudioMime(track);
+  try {
+    return new Blob([blob], { type: fixedMime });
+  } catch {
+    return blob;
+  }
+}
+
+/**
+ * 再生可能な MIME 補正済み Object URL を生成する。空/不正 Blob の場合は null。
+ * @param {Blob|null} blob
+ * @param {object|null} [track]
+ * @returns {string|null}
+ */
+function createPlayableBlobUrl(blob, track = null) {
+  const playable = ensurePlayableAudioBlob(blob, track);
+  if (!playable) return null;
+  return URL.createObjectURL(playable);
 }
 
 /**
@@ -1635,6 +1705,8 @@ const state = {
   isSeeking: false,          // シーク操作中フラグ
   prematureEndRecoveryTrackId: null, // 途中切断 ended からの自動復帰対象トラックID
   prematureEndRecoveryCount: 0,      // 同一トラックの途中切断 ended 自動復帰試行回数
+  cachedBlobRecoveryTrackId: null,   // cached_blob 再生エラー (code 3/4) 自己修復対象トラックID
+  cachedBlobRecoveryStage: 0,        // 0=未試行, 1=IDB再読込+MIME補正済, 2=破損キャッシュ破棄→Drive再取得済
 };
 
 // スリープタイマー管理 (オフ / 15分 / 30分 / 60分 / 曲終了時)
@@ -1678,10 +1750,17 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
     try {
       const isDrive = typeof trackId === "string" && trackId.startsWith("gd-");
 
+      const trackObj = (state.queue && state.queue.find((t) => t && t.id === trackId))
+        || (appState.get().currentTrack?.id === trackId ? appState.get().currentTrack : { id: trackId });
+
       // 1. インメモリ Blob キャッシュにある場合は 0ms で即座に Object URL を生成
       const memBlob = getMemoryBlob(trackId);
       if (memBlob) {
-        const url = URL.createObjectURL(memBlob);
+        const url = createPlayableBlobUrl(memBlob, trackObj);
+        if (!url) {
+          prewarmCache.delete(trackId);
+          return null;
+        }
         entry.objectUrl = url;
         entry.isStream = false;
         return url;
@@ -1703,7 +1782,6 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
           }
           // iOS / PWA または FLAC の場合:
           // タップ時 (onlyIfCached: false) はダイレクトストリーム URL ではなく Blob 取得を先行開始して待機時間を短縮
-          const trackObj = (state.queue && state.queue.find((t) => t && t.id === trackId)) || { id: trackId };
           if (shouldBypassDriveStreaming(trackObj)) {
             const fileId = resolveDriveFileId(trackObj) || driveFileIdFromTrackId(trackId);
             if (fileId) {
@@ -1712,10 +1790,13 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
               entry.promise = blobPromise.then(async (b) => {
                 if (!b) return null;
                 const isFlac = await checkBlobFlac(b);
-                const corrected = (isFlac || isFlacTrack(trackObj)) ? new Blob([b], { type: "audio/flac" }) : b;
+                const corrected = (isFlac || isFlacTrack(trackObj))
+                  ? new Blob([b], { type: "audio/flac" })
+                  : ensurePlayableAudioBlob(b, trackObj);
+                if (!corrected) return null;
                 saveBlob(trackId, corrected).catch(() => {});
                 if (prewarmCache.get(trackId) !== entry) return null;
-                const url = URL.createObjectURL(corrected);
+                const url = createPlayableBlobUrl(corrected, trackObj);
                 entry.objectUrl = url;
                 return url;
               });
@@ -1751,7 +1832,11 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
         if (prewarmCache.get(trackId) === entry) prewarmCache.delete(trackId);
         return null;
       }
-      const url = URL.createObjectURL(blob);
+      const url = createPlayableBlobUrl(blob, trackObj);
+      if (!url) {
+        if (prewarmCache.get(trackId) === entry) prewarmCache.delete(trackId);
+        return null;
+      }
       entry.objectUrl = url;
       return url;
     } catch (e) {
@@ -2047,6 +2132,130 @@ export async function attemptDriveFlacBlobFallback(session, track, myAttemptId, 
   })();
 
   return session.blobFallbackPromise;
+}
+
+/**
+ * キャッシュ済み Blob (blob: URL) の再生が MEDIA_ERR_SRC_NOT_SUPPORTED (4) や
+ * MEDIA_ERR_DECODE (3) で失敗した場合の自動自己修復 (最大2段階・無限ループ防止):
+ * - 段階1: 古いメモリ/IDB Blob ハンドルを破棄し、IndexedDB から再読出 + ArrayBuffer デタッチ +
+ *          マジックバイト MIME 補正を行って再再生する（iOS/iPadOS WebKit の IDB Blob 失効・octet-stream 拒絶を修復）
+ * - 段階2: Google Drive 曲で段階1も失敗またはキャッシュ自体が破損/空/HTMLゴミだった場合、
+ *          壊れたローカルキャッシュを削除して Google Drive ストリーミングからクリーンに再再生する
+ * @param {PlaybackSession} session
+ * @param {object} track
+ * @param {string} myAttemptId
+ * @param {Error|object} triggerError
+ * @returns {Promise<boolean>}
+ */
+export async function attemptCachedBlobRecovery(session, track, myAttemptId, triggerError) {
+  if (!session || session !== activePlaybackSession || session.isStale) return false;
+  if (!track || !track.id) return false;
+  if (session.cachedBlobRecoveryPromise) return session.cachedBlobRecoveryPromise;
+
+  const curEl = getAudioElement();
+  const srcStr = curEl?.currentSrc || curEl?.src || "";
+  const isBlobSource = session.sourceType === "cached_blob" || srcStr.startsWith("blob:");
+  if (!isBlobSource) return false;
+
+  const code = curEl?.error?.code || (typeof triggerError?.code === "number" ? triggerError.code : 0);
+  const errName = triggerError?.name || "";
+  const errStr = triggerError ? (triggerError.message || String(triggerError)) : "";
+  const isMediaOrSrcError =
+    code === 4 ||
+    code === 3 ||
+    errName === "NotSupportedError" ||
+    /MEDIA_ERR|MediaError|NotSupported|decode|src|HTMLAudioElement error/i.test(errStr);
+  if (!isMediaOrSrcError) return false;
+
+  if (state.cachedBlobRecoveryTrackId !== track.id) {
+    state.cachedBlobRecoveryTrackId = track.id;
+    state.cachedBlobRecoveryStage = 0;
+  }
+  if (state.cachedBlobRecoveryStage >= 2) {
+    return false;
+  }
+
+  const resumeTime = resolveSafeResumePosition(curEl, track);
+  clearPlayingWatchdog();
+
+  session.cachedBlobRecoveryPromise = (async () => {
+    try {
+      // 古いプリウォームURL・インメモリBlobハンドル・プリロードを破棄
+      prewarmCache.delete(track.id);
+      evictMemoryBlob(track.id);
+      if (state.preloadTrackId === track.id) {
+        clearPreload();
+      }
+
+      // 段階1: IndexedDB から新規読出 + ArrayBuffer デタッチ + マジックバイト MIME 補正
+      if (state.cachedBlobRecoveryStage === 0) {
+        state.cachedBlobRecoveryStage = 1;
+        const hasIdb = isDriveTrack(track) ? await hasCachedBlob(track.id).catch(() => false) : true;
+        if (hasIdb) {
+          let freshBlob = null;
+          try {
+            freshBlob = await getBlob(track.id);
+          } catch {}
+          if (freshBlob && freshBlob.size > 0) {
+            try {
+              const ab = await freshBlob.arrayBuffer();
+              if (ab && ab.byteLength > 0) {
+                const head = new Uint8Array(ab.slice(0, 64));
+                let headStr = "";
+                for (let i = 0; i < Math.min(head.length, 32); i++) {
+                  headStr += String.fromCharCode(head[i]);
+                }
+                const trimmed = headStr.trimStart().toLowerCase();
+                const isGarbage = trimmed.startsWith("<!doctype") || trimmed.startsWith("<html") || trimmed.startsWith('{"error"');
+                if (!isGarbage) {
+                  const detectedMime = detectAudioMimeFromMagic(head) || resolvePlayableAudioMime(track);
+                  const cleanBlob = new Blob([ab], { type: detectedMime });
+                  putMemoryBlob(track.id, cleanBlob);
+                  if (freshBlob.type !== detectedMime) {
+                    saveBlob(track.id, cleanBlob).catch(() => {});
+                  }
+                  if (session !== activePlaybackSession || (myAttemptId && myAttemptId !== state.currentPlayAttemptId)) {
+                    return false;
+                  }
+                  console.warn(`[audio-engine] cached_blob 再生エラー (code=${code}) を検知。Blob を再読込・MIME補正(${detectedMime})して自動復旧します:`, track.id);
+                  recordSessionDiagEvent("cached_blob_recovery_detached", detectedMime);
+                  session.isStale = true;
+                  await loadAndPlay(track, { startTime: resumeTime });
+                  return true;
+                }
+              }
+            } catch (readErr) {
+              console.warn("[audio-engine] cached_blob ArrayBuffer 読出失敗（破損/失効キャッシュ）:", track.id, readErr);
+            }
+          }
+        }
+      }
+
+      // 段階2: Google Drive 曲のローカルキャッシュが破損・再生不能な場合は破棄して Drive ストリーミングで再再生
+      if (state.cachedBlobRecoveryStage <= 1 && isDriveTrack(track)) {
+        state.cachedBlobRecoveryStage = 2;
+        if (session !== activePlaybackSession || (myAttemptId && myAttemptId !== state.currentPlayAttemptId)) {
+          return false;
+        }
+        console.warn("[audio-engine] Google Drive 曲の破損キャッシュを破棄し、Drive ストリーミングで自動復旧します:", track.id);
+        recordSessionDiagEvent("cached_blob_recovery_drive_evict", track.id);
+        await deleteCachedBlob(track.id).catch(() => {});
+        prewarmCache.delete(track.id);
+        session.isStale = true;
+        await loadAndPlay(track, { startTime: resumeTime });
+        return true;
+      }
+
+      return false;
+    } catch (recErr) {
+      console.warn("[audio-engine] cached_blob 自己修復失敗:", recErr);
+      return false;
+    } finally {
+      session.cachedBlobRecoveryPromise = null;
+    }
+  })();
+
+  return session.cachedBlobRecoveryPromise;
 }
 
 /**
@@ -2424,6 +2633,11 @@ export function attachElementListeners(el) {
     if (shouldAttemptBlobFallback(session, cur, err)) {
       const recovered = await attemptDriveFlacBlobFallback(session, cur, state.currentPlayAttemptId, err);
       if (recovered) return;
+    }
+
+    // ★ キャッシュ済み Blob (blob: URL) の失効・MIME不備・破損キャッシュからの自己修復
+    if (await attemptCachedBlobRecovery(session, cur, state.currentPlayAttemptId, err)) {
+      return;
     }
 
     handlePlaybackFinalFailure(state.currentPlayAttemptId, cur, err);
@@ -2884,9 +3098,11 @@ export async function playTrackImmediate(track) {
   unlockAudioElementsOnUserGesture();
   const memBlob = getMemoryBlob(track.id);
   if (memBlob) {
-    const objectUrl = URL.createObjectURL(memBlob);
-    playPreloadedSync(state.queueIndex, track, objectUrl);
-    return;
+    const objectUrl = createPlayableBlobUrl(memBlob, track);
+    if (objectUrl) {
+      playPreloadedSync(state.queueIndex, track, objectUrl);
+      return;
+    }
   }
   const prewarmed = prewarmCache.get(track.id);
   if (prewarmed && prewarmed.objectUrl) {
@@ -2923,9 +3139,11 @@ export async function setQueueAndPlay(tracks, startIndex = 0) {
   // 1. インメモリ Blob キャッシュにある場合は 0ms で即座に再生 (User Gesture 100% 保持・ラグ 0ms)
   const memBlob = getMemoryBlob(cur.id);
   if (memBlob) {
-    const objectUrl = URL.createObjectURL(memBlob);
-    playPreloadedSync(state.queueIndex, cur, objectUrl);
-    return;
+    const objectUrl = createPlayableBlobUrl(memBlob, cur);
+    if (objectUrl) {
+      playPreloadedSync(state.queueIndex, cur, objectUrl);
+      return;
+    }
   }
 
   // 2. もし prewarmCache に既に URL (Object URL または ダイレクトストリーム URL) があれば完全同期で即座に再生 (ラグ 0ms)
@@ -2993,10 +3211,12 @@ export async function playNext() {
   }
   const memBlob = getMemoryBlob(t.id);
   if (memBlob) {
-    noteTransition("next", "preloaded", t);
-    const objectUrl = URL.createObjectURL(memBlob);
-    playPreloadedSync(next, t, objectUrl);
-    return;
+    const objectUrl = createPlayableBlobUrl(memBlob, t);
+    if (objectUrl) {
+      noteTransition("next", "preloaded", t);
+      playPreloadedSync(next, t, objectUrl);
+      return;
+    }
   }
   const prewarmed = prewarmCache.get(t.id);
   if (prewarmed && prewarmed.objectUrl) {
@@ -3111,7 +3331,8 @@ function prepareStandby(track, blob) {
   if (!el || el === activeAudioEl) return;
   let url;
   try {
-    url = URL.createObjectURL(blob);
+    url = createPlayableBlobUrl(blob, track);
+    if (!url) return;
   } catch {
     return;
   }
@@ -3275,7 +3496,8 @@ function schedulePreload() {
       // 取得中に曲が変わっていたら破棄 (stale)
       if (token !== state.preloadToken) return;
       if (!blob) return; // 見つからない → ended 時に fallback (loadAndPlay) でスキップ判定
-      const url = URL.createObjectURL(blob);
+      const url = createPlayableBlobUrl(blob, track);
+      if (!url) return;
       // createObjectURL までの間に再度変化していないか最終確認
       if (token !== state.preloadToken) {
         try { URL.revokeObjectURL(url); } catch {}
@@ -3465,9 +3687,12 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
         }).catch(() => {});
         schedulePreload();
       })
-      .catch((e) => {
+      .catch(async (e) => {
         logPlaybackEvent("play_rejected", { targetEl: audioEl, track, attemptId: myAttemptId, error: e, playPromiseResult: `rejected: ${e?.name || e?.message || e}` });
         clearTransitioning();
+        if (await attemptCachedBlobRecovery(session, track, myAttemptId, e)) {
+          return;
+        }
         if (session) {
           session.playbackStatus = "error";
         }
@@ -3565,10 +3790,12 @@ function advanceFromEnded() {
   }
   const memBlob = getMemoryBlob(track.id);
   if (memBlob) {
-    noteTransition("ended", "preloaded", track);
-    const objectUrl = URL.createObjectURL(memBlob);
-    playPreloadedSync(next, track, objectUrl);
-    return;
+    const objectUrl = createPlayableBlobUrl(memBlob, track);
+    if (objectUrl) {
+      noteTransition("ended", "preloaded", track);
+      playPreloadedSync(next, track, objectUrl);
+      return;
+    }
   }
   const prewarmed = prewarmCache.get(track.id);
   if (prewarmed && prewarmed.objectUrl) {
@@ -3621,9 +3848,11 @@ export async function playPrev() {
   if (t) {
     const memBlob = getMemoryBlob(t.id);
     if (memBlob) {
-      const objectUrl = URL.createObjectURL(memBlob);
-      playPreloadedSync(prev, t, objectUrl);
-      return;
+      const objectUrl = createPlayableBlobUrl(memBlob, t);
+      if (objectUrl) {
+        playPreloadedSync(prev, t, objectUrl);
+        return;
+      }
     }
     const prewarmed = prewarmCache.get(t.id);
     if (prewarmed && prewarmed.objectUrl) {
@@ -4033,9 +4262,11 @@ export async function jumpToQueueIndex(index) {
   if (track) {
     const memBlob = getMemoryBlob(track.id);
     if (memBlob) {
-      const objectUrl = URL.createObjectURL(memBlob);
-      playPreloadedSync(index, track, objectUrl);
-      return;
+      const objectUrl = createPlayableBlobUrl(memBlob, track);
+      if (objectUrl) {
+        playPreloadedSync(index, track, objectUrl);
+        return;
+      }
     }
     const prewarmed = prewarmCache.get(track.id);
     if (prewarmed && prewarmed.objectUrl) {
@@ -4418,8 +4649,8 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
   if (!targetUrl) {
     const memBlob = getMemoryBlob(track.id);
     if (memBlob) {
-      targetUrl = URL.createObjectURL(memBlob);
-      logPerfMark(track.id, "memory_lru_hit", t0);
+      targetUrl = createPlayableBlobUrl(memBlob, track);
+      if (targetUrl) logPerfMark(track.id, "memory_lru_hit", t0);
     }
   }
 
@@ -4642,7 +4873,7 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
       } catch (_) {}
     }
     if (blob) {
-      targetUrl = URL.createObjectURL(blob);
+      targetUrl = createPlayableBlobUrl(blob, track);
     }
   }
 
@@ -5093,6 +5324,8 @@ function onPlaying(e) {
     }
   }
   clearPendingExternalResume();
+  state.cachedBlobRecoveryTrackId = null;
+  state.cachedBlobRecoveryStage = 0;
   appState.set({
     isPlaying: true,
     loadingTrackId: null,

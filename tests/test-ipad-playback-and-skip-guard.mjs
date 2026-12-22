@@ -131,6 +131,7 @@ if (!globalThis.URL.createObjectURL) {
 
 const { appState } = await import("../js/state.js");
 const { putMemoryBlob } = await import("../js/store/library-db.js");
+const { detectAudioMimeFromMagic } = await import("../js/gdrive/drive-service.js");
 const {
   _setAudioElementsForTest,
   beginPlaybackSession,
@@ -138,6 +139,8 @@ const {
   togglePlay,
   executePlay,
   detectPrematureEnded,
+  ensurePlayableAudioBlob,
+  attemptCachedBlobRecovery,
   setQueueAndPlay,
   isAudioElementPlayingSilentPrimer,
 } = await import("../js/player/audio-engine.js");
@@ -323,6 +326,58 @@ test("2-3. onTimeUpdate の終端フォールバックは実測 audioEl.duration
   const condBlock = aeCode.slice(Math.max(0, idx - 400), idx);
   ok(condBlock.includes("realAudioDur > 0"), "onTimeUpdate fallback must require realAudioDur > 0");
   ok(condBlock.includes("isAcceptable"), "onTimeUpdate fallback must require isAcceptable");
+});
+
+console.log("=== 3. cached_blob MEDIA_ERR_SRC_NOT_SUPPORTED (code=4) 予防・自己修復の検証 ===");
+
+test("3-1. ensurePlayableAudioBlob: octet-stream や空 MIME を正しい audio/* へ補正し、空/HTML/JSON を拒否すること", () => {
+  const octetMp3 = new Blob([new Uint8Array([0x49, 0x44, 0x33, 0x03])], { type: "application/octet-stream" });
+  const fixedMp3 = ensurePlayableAudioBlob(octetMp3, { id: "gd-mp3", format: "mp3", mimeType: "audio/mpeg" });
+  strictEqual(fixedMp3.type, "audio/mpeg", "octet-stream mp3 must be normalized to audio/mpeg");
+
+  const emptyFlac = new Blob([new Uint8Array([0x66, 0x4c, 0x61, 0x43])], { type: "" });
+  const fixedFlac = ensurePlayableAudioBlob(emptyFlac, { id: "gd-flac", format: "flac" });
+  strictEqual(fixedFlac.type, "audio/flac", "empty MIME flac must be normalized to audio/flac");
+
+  const emptyBlob = new Blob([], { type: "audio/mpeg" });
+  strictEqual(ensurePlayableAudioBlob(emptyBlob, { id: "gd-empty", format: "mp3" }), null, "0-byte blob must be rejected");
+
+  const htmlBlob = new Blob(["<!DOCTYPE html><html>error</html>"], { type: "text/html" });
+  strictEqual(ensurePlayableAudioBlob(htmlBlob, { id: "gd-html", format: "mp3" }), null, "HTML error blob must be rejected");
+});
+
+test("3-2. detectAudioMimeFromMagic: 主要フォーマットのマジックバイトを正確に判定すること", () => {
+  strictEqual(detectAudioMimeFromMagic(new Uint8Array([0x66, 0x4c, 0x61, 0x43])), "audio/flac");
+  strictEqual(detectAudioMimeFromMagic(new Uint8Array([0x49, 0x44, 0x33, 0x03])), "audio/mpeg");
+  strictEqual(detectAudioMimeFromMagic(new Uint8Array([0xff, 0xfb, 0x90, 0x64])), "audio/mpeg");
+  strictEqual(detectAudioMimeFromMagic(new Uint8Array([0x4f, 0x67, 0x67, 0x53])), "audio/ogg");
+  strictEqual(detectAudioMimeFromMagic(new Uint8Array([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70])), "audio/mp4");
+  strictEqual(detectAudioMimeFromMagic(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x41, 0x56, 0x45])), "audio/wav");
+});
+
+await asyncTest("3-3. cached_blob の MediaError code=4 (MEDIA_ERR_SRC_NOT_SUPPORTED) 発生時に Drive ストリーム再構築へ自己修復すること", async () => {
+  const driveTrack = {
+    id: "gd-1997testzyXx",
+    driveFileId: "1997testzyXx",
+    title: "Drive MP3 Track",
+    duration: 210,
+    format: "mp3",
+    mimeType: "audio/mpeg",
+  };
+  appState.set({ currentTrack: driveTrack, duration: 210, currentTime: 0, isPlaying: false });
+  const badSession = beginPlaybackSession(driveTrack, 0, 0);
+  badSession.activeElement = mockMainEl;
+  badSession.sourceType = "cached_blob";
+  mockMainEl.src = "blob:https://music-player-gold-kappa.vercel.app/d3fc9c39-7425-4a69-85ad-6f67b6fb280e";
+  mockMainEl.readyState = 0;
+  mockMainEl.networkState = 3;
+  mockMainEl.error = { code: 4 };
+
+  const recovered = await attemptCachedBlobRecovery(badSession, driveTrack, badSession.playAttemptId, mockMainEl.error);
+  strictEqual(recovered, true, "Drive cached_blob code=4 must trigger automatic recovery instead of fatal error");
+  strictEqual(badSession.isStale, true, "broken cached_blob session must be marked stale");
+  ok(getCurrentPlaybackSession() !== badSession, "a new recovery playback session must be started");
+  mockMainEl.error = null;
 });
 
 console.log(`\niPad Playback & Skip Guard テスト: ${passed} 件 PASSED ✓`);

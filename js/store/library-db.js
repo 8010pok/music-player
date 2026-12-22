@@ -609,7 +609,7 @@ const _memoryBlobCache = new Map();
 const MAX_MEMORY_BLOB_CACHE = 10;
 
 export function putMemoryBlob(id, blob) {
-  if (!id || !blob) return;
+  if (!id || !blob || (typeof blob.size === "number" && blob.size <= 0)) return;
   if (_memoryBlobCache.has(id)) {
     _memoryBlobCache.delete(id);
   } else if (_memoryBlobCache.size >= MAX_MEMORY_BLOB_CACHE) {
@@ -625,6 +625,11 @@ export function getMemoryBlob(id) {
   _memoryBlobCache.delete(id);
   _memoryBlobCache.set(id, blob);
   return blob;
+}
+
+export function evictMemoryBlob(id) {
+  if (!id) return;
+  _memoryBlobCache.delete(id);
 }
 
 export function hasMemoryBlob(id) {
