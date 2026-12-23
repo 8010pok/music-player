@@ -143,6 +143,9 @@ const {
   shouldAcceptAudioDuration,
   ensurePlayableAudioBlob,
   isCachedBlobSuspect,
+  detachIdbBlobForPlayback,
+  buildLivePlaybackSnapshot,
+  getLastPlaybackDiagnostics,
   attemptCachedBlobRecovery,
   applyTrackVolume,
   setVolume,
@@ -389,11 +392,10 @@ await asyncTest("3-3. cached_blob の MediaError code=4 (MEDIA_ERR_SRC_NOT_SUPPO
 
 console.log("=== 4. v1.17.3 途中無音・途中スキップ・iPhone/iPad操作不能 対策の検証 ===");
 
-test("4-1. capRangeHeader: オープンエンドおよび 4MB 超 Range を 4MB チャンクに丸めること", () => {
-  strictEqual(capRangeHeader("bytes=0-"), "bytes=0-4194303", "open-ended start must cap at 4MB");
-  strictEqual(capRangeHeader("bytes=4194304-"), "bytes=4194304-8388607", "offset open-ended must cap at 4MB");
-  strictEqual(capRangeHeader("bytes=0-50000000"), "bytes=0-4194303", "oversized explicit range must cap at 4MB");
-  strictEqual(capRangeHeader("bytes=0-1023"), "bytes=0-1023", "small range must remain unchanged");
+test("4-1. capRangeHeader: iOS/iPadOS AVPlayer の40秒音切れを防ぐためクライアント要求 Range を短縮せず通すこと", () => {
+  strictEqual(capRangeHeader("bytes=0-"), "bytes=0-", "open-ended range must be preserved");
+  strictEqual(capRangeHeader("bytes=0-50000000"), "bytes=0-50000000", "closed range from AVPlayer must never be truncated to 4MB");
+  strictEqual(capRangeHeader("  bytes=0-1023  "), "bytes=0-1023", "whitespace must be trimmed");
 });
 
 test("4-2. shouldAcceptAudioDuration: 保存 duration 未取得時でもファイルサイズに不整合な極短尺を拒否すること", () => {
@@ -480,6 +482,45 @@ test("5-3. drive-service / library-db / audio-engine: Content-Length 検証・0�
   ok(dbCode.includes("row.blob.size <= 0"), "library-db getBlob must discard 0-byte cached blobs");
   ok(aeCode.includes("_skipTruncatedCacheRetry"), "audio-engine must guard truncated cache eviction retry");
   ok(aeCode.includes("8000"), "audio-engine must wait 8000ms before revoking old blob URLs");
+});
+
+await asyncTest("5-4. detachIdbBlobForPlayback: IDB Blob をインメモリデタッチし、マジックバイトで MIME を補正、HTML/JSON 破損データを拒否すること", async () => {
+  const flacBytes = new Uint8Array([0x66, 0x4c, 0x61, 0x43, 0x00, 0x00, 0x00, 0x22]);
+  const rawFlac = new Blob([flacBytes], { type: "application/octet-stream" });
+  const detachedFlac = await detachIdbBlobForPlayback(rawFlac, { id: "gd-flac-1", format: "mp3" });
+  ok(detachedFlac && detachedFlac.type === "audio/flac", "magic bytes fLaC must force audio/flac");
+  strictEqual(detachedFlac._detachedInMemory, true, "detached blob must be flagged in-memory");
+
+  const mp3Bytes = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x00]);
+  const rawMp3 = new Blob([mp3Bytes], { type: "" });
+  const detachedMp3 = await detachIdbBlobForPlayback(rawMp3, { id: "gd-mp3-1" });
+  ok(detachedMp3 && detachedMp3.type === "audio/mpeg", "magic bytes ID3 must force audio/mpeg");
+
+  const htmlGarbage = new Blob(["<!DOCTYPE html><html>error</html>"], { type: "application/octet-stream" });
+  strictEqual(await detachIdbBlobForPlayback(htmlGarbage, { id: "gd-bad-1" }), null, "HTML garbage disguised as octet-stream must be rejected");
+});
+
+test("5-5. buildLivePlaybackSnapshot / getLastPlaybackDiagnostics: エラー未発生でもライブ再生診断が含まれること", () => {
+  _setAudioElementsForTest(mockMainEl, mockStreamEl);
+  const track = { id: "gd-live-1", title: "東京病", duration: 300, fileSize: 32_000_000, format: "flac" };
+  const s = beginPlaybackSession(track, 0, 0);
+  s.sourceType = "cached_blob";
+  s.isCached = true;
+  s.cachedBlobSize = 32_000_000;
+  mockMainEl.currentTime = 40.5;
+  mockMainEl.duration = 300;
+  mockMainEl.paused = false;
+
+  const snap = buildLivePlaybackSnapshot();
+  ok(snap, "live snapshot must be generated for active playback");
+  strictEqual(snap.sourceType, "cached_blob");
+  strictEqual(snap.cached, true);
+  strictEqual(snap.cachedBlobSize, 32_000_000);
+  strictEqual(snap.currentTime, 40.5);
+
+  const diag = getLastPlaybackDiagnostics();
+  ok(diag && diag.livePlayback, "getLastPlaybackDiagnostics must include livePlayback");
+  strictEqual(diag.livePlayback.cachedBlobSize, 32_000_000);
 });
 
 console.log(`\niPad Playback & Skip Guard テスト: ${passed} 件 PASSED ✓`);

@@ -248,6 +248,47 @@ export function isCachedBlobSuspect(blob, track = null) {
   return false;
 }
 
+const MAX_DETACH_BLOB_BYTES = 100 * 1024 * 1024; // 100MB
+
+/**
+ * iOS / iPadOS WebKit の IndexedDB ファイルバック Blob ハンドル失効・途中読出停止を防ぐため、
+ * Blob をインメモリ ArrayBuffer にデタッチしつつ先頭マジックバイト検証と MIME 補正を行う。
+ * HTML/JSON 等の不正データが紛れ込んでいた場合は null を返す。
+ * @param {Blob|null} blob
+ * @param {object|null} [track]
+ * @returns {Promise<Blob|null>}
+ */
+export async function detachIdbBlobForPlayback(blob, track = null) {
+  if (!blob) return null;
+  if (typeof blob.size !== "number" || blob.size <= 0) return null;
+  if (blob._detachedInMemory) {
+    return ensurePlayableAudioBlob(blob, track);
+  }
+  if (typeof blob.arrayBuffer !== "function" || blob.size > MAX_DETACH_BLOB_BYTES) {
+    return ensurePlayableAudioBlob(blob, track);
+  }
+  try {
+    const ab = await blob.arrayBuffer();
+    if (!ab || ab.byteLength <= 0) return null;
+    const head = new Uint8Array(ab, 0, Math.min(ab.byteLength, 64));
+    let headStr = "";
+    for (let i = 0; i < Math.min(head.length, 32); i++) {
+      headStr += String.fromCharCode(head[i]);
+    }
+    const trimmed = headStr.trimStart().toLowerCase();
+    if (trimmed.startsWith("<!doctype") || trimmed.startsWith("<html") || trimmed.startsWith('{"error"')) {
+      return null;
+    }
+    const detectedMime = detectAudioMimeFromMagic(head) || resolvePlayableAudioMime(track);
+    const clean = new Blob([ab], { type: detectedMime });
+    try { clean._detachedInMemory = true; } catch {}
+    return clean;
+  } catch (err) {
+    console.warn("[audio-engine] detachIdbBlobForPlayback 失敗:", track?.id, err);
+    return null;
+  }
+}
+
 /**
  * 未キャッシュの Google Drive ストリーミングをバイパスして即時 Blob 取得を行うべきか判定
  * - iOS / iPadOS (Safari / WebKit) または PWA standalone: Google Drive の Range ストリーミング (application/octet-stream) を
@@ -266,18 +307,91 @@ export function shouldBypassDriveStreaming(track) {
 let lastPlaybackDiagnostics = null;
 
 /**
+ * 現在の再生セッション・<audio> 要素のライブ診断スナップショットを生成（秘密情報なし）。
+ * 致命的エラーが発生しない途中無音・途中停止でも設定画面の「診断コピー」で原因を即座に特定できる。
+ * @returns {object|null}
+ */
+export function buildLivePlaybackSnapshot() {
+  const session = activePlaybackSession;
+  const track = appState.get().currentTrack || session?.track || null;
+  const curEl = getAudioElement();
+  if (!session && !track) return null;
+
+  const bufferedRanges = [];
+  try {
+    if (curEl?.buffered && curEl.buffered.length > 0) {
+      for (let i = 0; i < Math.min(curEl.buffered.length, 8); i++) {
+        bufferedRanges.push(`${curEl.buffered.start(i).toFixed(1)}-${curEl.buffered.end(i).toFixed(1)}`);
+      }
+    }
+  } catch {}
+
+  const pub = getPublic() || {};
+  return {
+    capturedAt: new Date().toISOString(),
+    appVersion: APP_VERSION,
+    displayMode: isPwaStandalone() ? "standalone" : "browser",
+    online: typeof navigator !== "undefined" ? navigator.onLine : true,
+    visibilityState: typeof document !== "undefined" ? document.visibilityState : "unknown",
+    proxyEnabled: Boolean(pub.driveProxyStreamEnabled),
+    enableAudioEffects: Boolean(pub.enableAudioEffects),
+    keyShift: session?.appliedKeyShift ?? appState.get().currentKeyShift ?? 0,
+    sourceType: session?.sourceType || (state.isDirectStream ? "direct_stream" : (state.currentObjectUrl ? "blob" : "none")),
+    activeElement: curEl === streamAudioEl ? "streamAudioEl" : (curEl === mainAudioEl ? "mainAudioEl" : "unknown"),
+    isDriveTrack: isDriveTrack(track),
+    cached: Boolean(session?.isCached),
+    cachedBlobSize: session?.cachedBlobSize ?? null,
+    trackFileSize: Number(track?.fileSize || 0) || null,
+    trackDuration: Number(track?.duration || 0) ? Number(Number(track.duration).toFixed(2)) : null,
+    trackExtension: getTrackExtension(track),
+    trackMimeType: track?.mimeType || "",
+    currentTime: (curEl && typeof curEl.currentTime === "number" && isFinite(curEl.currentTime))
+      ? Number(curEl.currentTime.toFixed(2))
+      : null,
+    audioDuration: (curEl && typeof curEl.duration === "number" && isFinite(curEl.duration))
+      ? Number(curEl.duration.toFixed(2))
+      : null,
+    bufferedRanges,
+    paused: curEl ? Boolean(curEl.paused) : null,
+    ended: curEl ? Boolean(curEl.ended) : null,
+    uiIsPlaying: Boolean(appState.get().isPlaying),
+    userPausedExplicitly: Boolean(state.userPausedExplicitly),
+    readyState: curEl?.readyState ?? null,
+    networkState: curEl?.networkState ?? null,
+    volume: (curEl && typeof curEl.volume === "number" && isFinite(curEl.volume)) ? Number(curEl.volume.toFixed(3)) : null,
+    muted: curEl ? Boolean(curEl.muted) : null,
+    playbackRate: (curEl && typeof curEl.playbackRate === "number" && isFinite(curEl.playbackRate)) ? Number(curEl.playbackRate.toFixed(2)) : null,
+    audioContextState: getEqContextState(),
+    mediaErrorCode: curEl?.error?.code ?? null,
+    prematureEndRecoveryCount: state.prematureEndRecoveryCount || 0,
+    stallRecoveryCount: state.stallRecoveryCount || 0,
+    timeline: (session?.timeline && session.timeline.length > 0)
+      ? session.timeline.slice(-25).map((item) => {
+          const detailStr = item.detail
+            ? ` (${typeof item.detail === "string" ? item.detail : JSON.stringify(item.detail)})`
+            : "";
+          return `+${item.ms}ms: ${item.event}${detailStr}`;
+        })
+      : [],
+  };
+}
+
+/**
  * 最後に記録された再生診断情報を取得（UIやテスト用）
  * @returns {object|null}
  */
 export function getLastPlaybackDiagnostics() {
+  const livePlayback = buildLivePlaybackSnapshot();
   if (!lastPlaybackDiagnostics) {
     return {
       appVersion: APP_VERSION,
+      livePlayback,
       artworkDiagnostics: getLastArtworkDiagnostics(),
     };
   }
   return {
     ...lastPlaybackDiagnostics,
+    livePlayback,
     artworkDiagnostics: getLastArtworkDiagnostics(),
   };
 }
@@ -1859,7 +1973,7 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
         }
       }
 
-      const blob = await getBlob(trackId);
+      let blob = await getBlob(trackId);
       if (!blob || prewarmCache.get(trackId) !== entry) {
         if (prewarmCache.get(trackId) === entry) prewarmCache.delete(trackId);
         return null;
@@ -1869,6 +1983,14 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
         if (isDrive) deleteCachedBlob(trackId).catch(() => {});
         if (prewarmCache.get(trackId) === entry) prewarmCache.delete(trackId);
         return null;
+      }
+      if (isAppleDevice() && !blob._detachedInMemory) {
+        blob = await detachIdbBlobForPlayback(blob, trackObj);
+        if (!blob || prewarmCache.get(trackId) !== entry) {
+          if (prewarmCache.get(trackId) === entry) prewarmCache.delete(trackId);
+          return null;
+        }
+        putMemoryBlob(trackId, blob);
       }
       const url = createPlayableBlobUrl(blob, trackObj);
       if (!url) {
@@ -1993,6 +2115,62 @@ const onStallOrWaiting = (target) => {
     }
   }, 3500);
 };
+
+// === 無音フリーズ進行監視（waiting/stalled を発火せず currentTime が凍結する iOS/iPadOS 対策） ===
+let progressFreezeTimer = null;
+let progressFreezeLastPos = -1;
+
+function stopProgressFreezeMonitor() {
+  if (progressFreezeTimer) {
+    clearTimeout(progressFreezeTimer);
+    progressFreezeTimer = null;
+  }
+  progressFreezeLastPos = -1;
+}
+
+function startProgressFreezeMonitor() {
+  if (progressFreezeTimer) {
+    clearTimeout(progressFreezeTimer);
+    progressFreezeTimer = null;
+  }
+  if (typeof setTimeout !== "function") return;
+  if (state.userPausedExplicitly || !appState.get().isPlaying || state.transitioning || state.isSeeking) {
+    return;
+  }
+  const curEl = getAudioElement();
+  if (!curEl || curEl.paused || curEl.ended || isAudioElementPlayingSilentPrimer(curEl)) return;
+  progressFreezeLastPos = (typeof curEl.currentTime === "number" && isFinite(curEl.currentTime))
+    ? curEl.currentTime
+    : -1;
+
+  progressFreezeTimer = setTimeout(() => {
+    progressFreezeTimer = null;
+    if (state.userPausedExplicitly || !appState.get().isPlaying || state.transitioning || state.isSeeking) {
+      return;
+    }
+    const el = getAudioElement();
+    const session = activePlaybackSession;
+    const curTrack = appState.get().currentTrack;
+    if (!el || !curTrack || (session && session.isStale)) return;
+    if (isAudioElementPlayingSilentPrimer(el) || el.ended) return;
+    if (el.paused) {
+      recordSessionDiagEvent("unexpected_pause_detected", `pos=${(el.currentTime || 0).toFixed(1)}s`);
+      return;
+    }
+    const curPos = (typeof el.currentTime === "number" && isFinite(el.currentTime)) ? el.currentTime : 0;
+    if (progressFreezeLastPos >= 0 && curPos > 0.5 && Math.abs(curPos - progressFreezeLastPos) < 0.05 && !stallRecoveryTimer) {
+      const bufEnd = (el.buffered && el.buffered.length > 0) ? el.buffered.end(el.buffered.length - 1).toFixed(1) : "0";
+      recordSessionDiagEvent(
+        "silent_freeze_detected",
+        `pos=${curPos.toFixed(1)}s buf=${bufEnd}s rs=${el.readyState} ns=${el.networkState} src=${session?.sourceType || "none"}`
+      );
+      onStallOrWaiting(el);
+    }
+  }, 5000);
+  if (typeof progressFreezeTimer?.unref === "function") {
+    progressFreezeTimer.unref();
+  }
+}
 
 function clearPlayingWatchdog() {
   if (state.playingWatchdogTimer) {
@@ -2571,6 +2749,7 @@ export function attachElementListeners(el) {
   el.addEventListener("timeupdate", (e) => {
     if (!isFromActive(e)) return;
     state.isWaitingOrStalled = false;
+    startProgressFreezeMonitor();
     onTimeUpdate(e);
   });
 
@@ -3630,14 +3809,25 @@ function schedulePreload() {
     : getBlob(targetId);
 
   preloadPromise
-    .then((blob) => {
+    .then(async (rawBlob) => {
       // 取得中に曲が変わっていたら破棄 (stale)
       if (token !== state.preloadToken) return;
-      if (!blob) return; // 見つからない → ended 時に fallback (loadAndPlay) でスキップ判定
-      if (isCachedBlobSuspect(blob, track)) {
+      if (!rawBlob) return; // 見つからない → ended 時に fallback (loadAndPlay) でスキップ判定
+      if (isCachedBlobSuspect(rawBlob, track)) {
         evictMemoryBlob(targetId);
         if (isDriveTrack(track)) deleteCachedBlob(targetId).catch(() => {});
         return;
+      }
+      let blob = rawBlob;
+      if (isAppleDevice() && !blob._detachedInMemory) {
+        blob = await detachIdbBlobForPlayback(blob, track);
+        if (token !== state.preloadToken) return;
+        if (!blob) {
+          evictMemoryBlob(targetId);
+          if (isDriveTrack(track)) deleteCachedBlob(targetId).catch(() => {});
+          return;
+        }
+        putMemoryBlob(targetId, blob);
       }
       const url = createPlayableBlobUrl(blob, track);
       if (!url) return;
@@ -3726,6 +3916,7 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
     setActiveAudioElement(standbyEl);
     session.activeElement = standbyEl;
     session.sourceType = "cached_blob";
+    session.isCached = true;
     session.appliedKeyShift = 0;
     applyKeyShift(0, standbyEl);
     appState.set({ currentKeyShift: 0 });
@@ -3746,6 +3937,7 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
     setActiveAudioElement(mainAudioEl);
     session.activeElement = mainAudioEl;
     session.sourceType = "cached_blob";
+    session.isCached = true;
     session.appliedKeyShift = trackKeyShift;
     // ★ 0 の場合も必ず Worklet リセットと完全バイパス直結を実施
     applyKeyShift(trackKeyShift, mainAudioEl);
@@ -4660,6 +4852,8 @@ export function setRepeatMode(mode) {
  * - 曲削除時 / 全データ削除時に呼ぶ
  */
 export function stopPlayback() {
+  stopProgressFreezeMonitor();
+  clearStallRecoveryTimer();
   abortActiveBackgroundCache();
   clearPendingExternalResume();
   // ★ 進行中の loadAndPlay (await getBlob/loadedmetadata 中) を無効化する。
@@ -4840,7 +5034,7 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
 
   // 1.5. インメモリ LRU Blob キャッシュ確認 (キャッシュ済み FLAC/MP3 を 0ms で URL 化)
   if (!targetUrl) {
-    const memBlob = getMemoryBlob(track.id);
+    let memBlob = getMemoryBlob(track.id);
     if (memBlob) {
       if (isCachedBlobSuspect(memBlob, track)) {
         console.warn("[audio-engine] 不完全なメモリキャッシュ Blob を検知したため破棄します:", track.id, memBlob.size, track.fileSize);
@@ -4849,8 +5043,25 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
           deleteCachedBlob(track.id).catch(() => {});
         }
       } else {
-        targetUrl = createPlayableBlobUrl(memBlob, track);
-        if (targetUrl) logPerfMark(track.id, "memory_lru_hit", t0);
+        if (isAppleDevice() && !memBlob._detachedInMemory) {
+          const detached = await detachIdbBlobForPlayback(memBlob, track);
+          if (detached) {
+            memBlob = detached;
+            putMemoryBlob(track.id, memBlob);
+          } else {
+            evictMemoryBlob(track.id);
+            if (isDrive || isDriveTrack(track)) deleteCachedBlob(track.id).catch(() => {});
+            memBlob = null;
+          }
+        }
+        if (memBlob) {
+          targetUrl = createPlayableBlobUrl(memBlob, track);
+          if (targetUrl) {
+            session.isCached = true;
+            session.cachedBlobSize = memBlob.size || 0;
+            logPerfMark(track.id, "memory_lru_hit", t0);
+          }
+        }
       }
     }
   }
@@ -5085,7 +5296,28 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
         }
         return;
       }
+      if (isAppleDevice() && !blob._detachedInMemory) {
+        const detached = await detachIdbBlobForPlayback(blob, track);
+        if (detached) {
+          blob = detached;
+          putMemoryBlob(track.id, blob);
+        } else if (!_skipTruncatedCacheRetry && (isDrive || isDriveTrack(track))) {
+          console.warn("[audio-engine] 読出不能なキャッシュ Blob を破棄して Drive から再取得します:", track.id);
+          recordSessionDiagEvent("unreadable_cached_blob_evicted", track.id);
+          evictMemoryBlob(track.id);
+          await deleteCachedBlob(track.id).catch(() => {});
+          if (myToken === state.transitionToken) {
+            session.isStale = true;
+            return loadAndPlay(track, { startTime, _skipTruncatedCacheRetry: true });
+          }
+          return;
+        }
+      }
       targetUrl = createPlayableBlobUrl(blob, track);
+      if (targetUrl) {
+        session.isCached = true;
+        session.cachedBlobSize = blob.size || 0;
+      }
     }
   }
 
@@ -5571,9 +5803,11 @@ function onPlaying(e) {
   ensureMediaSessionActions();
   updateMediaPositionState();
   saveSessionState();
+  startProgressFreezeMonitor();
 }
 
 function onPause() {
+  stopProgressFreezeMonitor();
   if (activePlaybackSession && activePlaybackSession.isStale) return;
   if (pendingDriveResume && appState.get().playbackStatus === "drive_reconnect_required") return;
   flushSessionPlayed();
@@ -5888,6 +6122,7 @@ function onEnded() {
     }
   }
 
+  stopProgressFreezeMonitor();
   state.prematureEndRecoveryTrackId = null;
   state.prematureEndRecoveryCount = 0;
   state.stallRecoveryTrackId = null;

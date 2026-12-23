@@ -114,33 +114,18 @@ function resolveMimeType(upstreamContentType, extHint) {
   return upstreamContentType;
 }
 
-const MAX_RANGE_CHUNK_BYTES = 4 * 1024 * 1024; // 4MB チャンク上限（Vercel Edge 長時間ストリーム途中切断防止）
-
 /**
- * オープンエンド (bytes=START-) または 4MB 超の巨大 Range 要求を 4MB チャンクに丸める。
- * Safari / iOS AVPlayer は 206 Partial Content の Content-Range (例: bytes 0-4194303/41943040) から
- * 総ファイル長を正確に把握し、後続チャンクを自動で継ぎ目なく要求するため、
- * Edge Function の長時間ストリーム強制切断による途中無音・途中スキップを防げる。
+ * Range ヘッダの正規化ヘルパ。
+ * ※ iOS / iPadOS Safari (AVPlayer / CoreMedia) は初回 `bytes=0-1` 後に
+ *    明示的なクローズドレンジ `bytes=0-(total-1)` を要求する。
+ *    サーバ側がクライアントの指定した終端より短い 206 (例: 4MB ≒ FLAC 約40秒) を
+ *    返すと、CoreMedia が後続チャンクを取りに行かず 40 秒付近で音切れ・停止する
+ *    実機不具合が発生するため、クライアント要求 Range を勝手に短縮せずそのまま通す。
  * @param {string} rawRange
- * @param {number} [maxChunkBytes=MAX_RANGE_CHUNK_BYTES]
  * @returns {string}
  */
-export function capRangeHeader(rawRange, maxChunkBytes = MAX_RANGE_CHUNK_BYTES) {
-  const trimmed = String(rawRange || "").trim();
-  const m = trimmed.match(/^bytes=(\d+)-(\d*)$/);
-  if (!m) return trimmed;
-  const start = parseInt(m[1], 10);
-  if (!Number.isFinite(start) || start < 0) return trimmed;
-  const endStr = m[2];
-  if (!endStr) {
-    return `bytes=${start}-${start + maxChunkBytes - 1}`;
-  }
-  const end = parseInt(endStr, 10);
-  if (!Number.isFinite(end) || end < start) return trimmed;
-  if (end - start + 1 > maxChunkBytes) {
-    return `bytes=${start}-${start + maxChunkBytes - 1}`;
-  }
-  return trimmed;
+export function capRangeHeader(rawRange) {
+  return String(rawRange || "").trim();
 }
 
 export default async function handler(req) {

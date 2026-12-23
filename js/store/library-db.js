@@ -603,16 +603,26 @@ export async function getTrack(id) {
   return t;
 }
 
-// インメモリ Blob LRU キャッシュ (最大 10 曲)
-// 直近再生・プリウォームされた曲をメモリ保持し、重複 IndexedDB トランザクションを 0ms に短縮
+// インメモリ Blob LRU キャッシュ (PC: 最大 10 曲 / iPhone・iPad: 最大 3 曲で WebKit メモリ圧迫・音声プロセス切断を防止)
 const _memoryBlobCache = new Map();
-const MAX_MEMORY_BLOB_CACHE = 10;
+function getMaxMemoryBlobCache() {
+  try {
+    if (typeof navigator !== "undefined") {
+      const ua = navigator.userAgent || "";
+      const isAppleTouch = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1);
+      if (isAppleTouch) return 3;
+    }
+  } catch {}
+  return 10;
+}
 
 export function putMemoryBlob(id, blob) {
   if (!id || !blob || (typeof blob.size === "number" && blob.size <= 0)) return;
+  const maxEntries = getMaxMemoryBlobCache();
   if (_memoryBlobCache.has(id)) {
     _memoryBlobCache.delete(id);
-  } else if (_memoryBlobCache.size >= MAX_MEMORY_BLOB_CACHE) {
+  }
+  while (_memoryBlobCache.size >= maxEntries) {
     const oldestKey = _memoryBlobCache.keys().next().value;
     _memoryBlobCache.delete(oldestKey);
   }
