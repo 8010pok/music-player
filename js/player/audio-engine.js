@@ -4281,8 +4281,8 @@ export async function executePlay(options = {}) {
   const fromUserGesture = Boolean(options && options.fromUserGesture);
   if (state.externalPlayInFlight && !fromVisibilityResume) {
     const inFlightAgeMs = Date.now() - (state.externalPlayInFlightAt || 0);
-    // ユーザー明示操作時に 2 秒以上古いハング中のロックが残っていた場合は強制解除して操作を通す
-    if (!fromUserGesture || inFlightAgeMs < 2000) {
+    // 2 秒以上古いハング中のロックが残っていた場合は、端末プレイヤー/アプリ内問わず強制解除して操作を通す
+    if (inFlightAgeMs < 2000) {
       return false;
     }
     state.externalPlayInFlight = false;
@@ -4337,18 +4337,18 @@ export async function executePlay(options = {}) {
   recordSessionDiagEvent("media_session_play_active_element_resolved", elName);
 
   // 要素に実音源 src / currentSrc が無い場合（初回アンロックの無音 WAV しか残っていない場合を含む）、
-  // またはユーザー操作時に要素が終了済み・リソース破棄済み (iPad/iOS 放置や中継セッション失効) の場合は、
+  // または他アプリ再生（Twitter動画等）や放置で要素が破棄・終了済み (networkState===3 / ended) の場合は、
   // 保存位置から loadAndPlay で安全に復帰する。
   // 別トラックへの遷移中（state.transitioning）は競合を避けて対象外とする。
   const isSilentPrimer = isAudioElementPlayingSilentPrimer(curEl);
   const hasRealSrc = Boolean((curEl.src || curEl.currentSrc) && !isSilentPrimer);
   const isEvictedOrEnded = Boolean(
-    fromUserGesture &&
     hasRealSrc &&
     (
       curEl.networkState === 3 ||
       curEl.ended ||
       (
+        fromUserGesture &&
         session?.sourceType === "drive_proxy_stream" &&
         (curEl.readyState === 0 || (typeof isDriveStreamSessionReady === "function" && !isDriveStreamSessionReady()))
       )
@@ -4391,9 +4391,10 @@ export async function executePlay(options = {}) {
   state.externalPlayInFlightAt = Date.now();
   try {
     setupAudioSession();
-    if (fromUserGesture) {
-      resumeSessionActivator().catch(() => {});
-    }
+    // 他アプリ（Twitter動画等）に AVAudioSession を奪われた後の端末プレイヤー再開でも
+    // セッションを確実に再活性化するため、非ブロッキングでセッションアクティベータを起こす
+    // （eq.js の AudioContext とは独立しており streamAudioEl の音声経路には一切接続しない）
+    resumeSessionActivator().catch(() => {});
 
     // ★ 要件 # 6: mainAudioEl の場合のみ既存 AudioContext の状態を確認・resume
     //   streamAudioEl (Range中継等) の場合は AudioContext を一切操作しない
@@ -4476,6 +4477,9 @@ export async function executePlay(options = {}) {
     if (session) {
       session.lastPlayPromiseResult = "resolved";
     }
+    // iOS で他アプリ割り込み後に play() が resolve したのに currentTime が凍結・無音化する
+    // ゾンビ状態を自動復帰するため、進行監視ウォッチドッグを仕掛ける（正常進行時は no-op）
+    armResumeWatchdog();
     return true;
   } catch (err) {
     const rejectInfo = buildSafePlayRejectDiagnostics(err, curEl, session);
@@ -4488,9 +4492,11 @@ export async function executePlay(options = {}) {
     recordSessionDiagEvent("media_session_play_rejected", rejectInfo);
     console.warn("[audio-engine] play 失敗", rejectInfo);
 
-    // ユーザー明示操作で NotAllowedError 以外の失敗（期限切れストリーム・タイムアウト・破棄済み要素等）が
-    // 発生した場合は、死んだ要素のまま放置せず現在位置から安全に loadAndPlay で再構築する
-    if (fromUserGesture && err?.name !== "NotAllowedError" && !state.transitioning && curTrack) {
+    const isConstraintError = err?.name === "NotAllowedError" || err?.name === "AbortError";
+
+    // NotAllowedError / AbortError 以外の失敗（他アプリ割り込みによるデコーダ破棄・タイムアウト等）が
+    // 発生した場合は、端末プレイヤー操作時も含め現在位置から安全に loadAndPlay で再構築する
+    if (!isConstraintError && !state.transitioning && curTrack) {
       const resumePos = resolveSafeResumePosition(curEl, curTrack);
       state.externalPlayInFlight = false;
       state.externalPlayInFlightAt = 0;
@@ -4499,7 +4505,6 @@ export async function executePlay(options = {}) {
       return true;
     }
 
-    const isConstraintError = err?.name === "NotAllowedError" || err?.name === "AbortError";
     if (isConstraintError) {
       if (!fromVisibilityResume) {
         markPendingExternalResume(session);
@@ -5816,11 +5821,16 @@ function onPause() {
   //   外部に「pause された」と通知してはいけない。
   if (state.transitioning) return;
 
+  recordSessionDiagEvent("audio_paused_event", state.userPausedExplicitly ? "user" : "system_interruption");
   appState.set({ isPlaying: false, loadingTrackId: null, playbackStatus: "paused" });
 
-  // ユーザー明示pause(ロック画面/アプリ内)は playbackState="paused" を設定して、
-  // ロック画面に一時停止状態(再生ボタン表示・進捗停止)を正しく反映させる。
-  if (navigator.mediaSession) navigator.mediaSession.playbackState = "paused";
+  // ユーザー明示pause・他アプリ割り込み(Twitter動画等)のいずれも playbackState="paused" と
+  // アクションハンドラを再同期し、端末プレイヤーからの再生再開を受け取れる状態を維持する。
+  if (navigator.mediaSession) {
+    try { navigator.mediaSession.playbackState = "paused"; } catch {}
+  }
+  updateMediaPositionState();
+  ensureMediaSessionActions();
   saveSessionState();
 }
 
@@ -6193,6 +6203,8 @@ function shuffleCurrentQueue() {
  *   - バックグラウンド・ロック画面再生中に audio session が早期解放されにくくなる
  *   - 他のアプリの一時的な音 (通知音等) と区別される
  */
+let audioSessionStateListenerAttached = false;
+
 function setupAudioSession() {
   if (typeof navigator === "undefined") return;
   if (!navigator.audioSession) return;
@@ -6201,6 +6213,21 @@ function setupAudioSession() {
   } catch (e) {
     // type プロパティが setter として動かない実装でも害なく無視
     console.warn("[audio-engine] audioSession.type 設定失敗", e);
+  }
+  if (!audioSessionStateListenerAttached && typeof navigator.audioSession.addEventListener === "function") {
+    audioSessionStateListenerAttached = true;
+    try {
+      navigator.audioSession.addEventListener("statechange", () => {
+        const st = navigator.audioSession?.state || "unknown";
+        recordSessionDiagEvent("audio_session_statechange", st);
+        // Twitter 動画等の他アプリ割り込み終了 (interrupted -> inactive/active) 時に
+        // 端末プレイヤーの MediaSession アクションと playback type を再登録しておく
+        if (st !== "interrupted" && appState.get().currentTrack) {
+          try { navigator.audioSession.type = "playback"; } catch {}
+          ensureMediaSessionActions();
+        }
+      });
+    } catch {}
   }
 }
 
@@ -6233,11 +6260,11 @@ function clearResumeWatchdog() {
  * ユーザが手動で行うと成功する「pause → play のやり直し」を自動で再現する。
  *
  * 背景 (iPhone 実機で確認された不具合):
- *   PWA の初回起動直後や長期間未使用後のコールドスタートでは、iOS の
- *   audio session 登録が冷えており、ロック画面・ワイヤレスイヤホン等の
- *   リモートコマンド(MediaSession)から最初に再開を要求したときの
- *   audioEl.play() が「reject される」か「resolve するのに無音のまま進行
- *   しない」状態になる (WebKit / AVAudioSession 再活性化の既知挙動)。
+ *   PWA の初回起動直後や長期間未使用後のコールドスタート、あるいは他アプリ
+ *   (Twitter 動画等) による AVAudioSession 割り込み後の最初のリモート再開
+ *   (ロック画面/コントロールセンター/イヤホン)は、素の audioEl.play() だと
+ *   「ロック画面の進捗バーは進む(=iOS の外挿表示)のに実際の currentTime は
+ *   凍結し無音」になる (WebKit / AVAudioSession 再活性化の既知挙動)。
  *   失敗した 1 回目の試行自体がセッション再活性化を促すため 2 回目の操作は
  *   成功する。本ウォッチドッグはその「2 回目の操作」を自動化するもの。
  *
@@ -6253,43 +6280,49 @@ function clearResumeWatchdog() {
  */
 function armResumeWatchdog(retryCount = 0) {
   clearResumeWatchdog();
-  const baseTime = audioEl.currentTime || 0;
+  const initialEl = getAudioElement();
+  const baseSession = activePlaybackSession;
+  const baseTime = initialEl?.currentTime || 0;
   const baseTrackId = appState.get().currentTrack?.id || null;
   state.resumeWatchdogTimer = setTimeout(() => {
     state.resumeWatchdogTimer = null;
     // --- 身を引くべき状況(他のロジックの管轄・状況が変わった) ---
     if (state.userPausedExplicitly) return;  // その後ユーザが明示 pause した
     if (state.transitioning) return;          // 曲切替中 (loadAndPlay 等の管轄)
-    if (audioEl.ended) return;                // 自然終了 (ended → 次曲ロジックの管轄)
+    if (baseSession && (baseSession.isStale || baseSession !== activePlaybackSession)) return;
+    const curEl = getAudioElement();
+    if (!curEl || curEl.ended) return;        // 自然終了 (ended → 次曲ロジックの管轄)
     const curId = appState.get().currentTrack?.id || null;
     if (!curId || curId !== baseTrackId) return; // 監視開始時から曲が変わった
-    const now = audioEl.currentTime || 0;
+    const now = curEl.currentTime || 0;
     if (now + 1 < baseTime) return;           // 大幅な巻き戻り = ループ/シーク等が介入
     // --- 進行確認: 再生中かつ currentTime が進んでいれば正常 ---
     const progressed = now > baseTime + 0.1;
-    if (!audioEl.paused && progressed) return;
+    if (!curEl.paused && progressed) return;
     if (retryCount >= RESUME_WATCHDOG_MAX_RETRY) {
       console.warn("[audio-engine] 再開リトライ上限に到達。自動回復を断念しました(もう一度操作してください)");
       return;
     }
-    console.warn(`[audio-engine] 再開後に進行なし(paused=${audioEl.paused})。pause→play を自動再試行 ${retryCount + 1}/${RESUME_WATCHDOG_MAX_RETRY}`);
+    console.warn(`[audio-engine] 再開後に進行なし(paused=${curEl.paused})。pause→play を自動再試行 ${retryCount + 1}/${RESUME_WATCHDOG_MAX_RETRY}`);
+    recordSessionDiagEvent("resume_watchdog_retry", `${retryCount + 1}/${RESUME_WATCHDOG_MAX_RETRY}`);
     // audio session の再アクティブ化を改めて要求してから、
     // ユーザの「2 回目の操作」(pause → play) を再現する。
     setupAudioSession();
     // セッションアクティベータも resume を試みる(タイマ文脈のため await しない。
     // 拒否されても resumeSessionActivator 内部で warn 処理され再試行は続行する)
     resumeSessionActivator();
-    if (!audioEl.paused) {
-      try { audioEl.pause(); } catch {}
+    if (!curEl.paused) {
+      try { curEl.pause(); } catch {}
     }
     // pause 直後の play を iOS が無視することがあるため、わずかに間を置く
     state.resumeWatchdogInnerTimer = setTimeout(() => {
       state.resumeWatchdogInnerTimer = null;
       if (state.userPausedExplicitly || state.transitioning) return;
+      if (baseSession && (baseSession.isStale || baseSession !== activePlaybackSession)) return;
       state.userPausedExplicitly = false;
       try {
-        const curEl = getAudioElement();
-        const p = curEl.play();
+        const elNow = getAudioElement();
+        const p = elNow.play();
         if (p && typeof p.catch === "function") {
           p.catch((e) => console.warn("[audio-engine] 再開リトライの play 失敗", e));
         }
@@ -6298,7 +6331,13 @@ function armResumeWatchdog(retryCount = 0) {
       }
       armResumeWatchdog(retryCount + 1);
     }, 60);
+    if (typeof state.resumeWatchdogInnerTimer?.unref === "function") {
+      state.resumeWatchdogInnerTimer.unref();
+    }
   }, RESUME_WATCHDOG_DELAY_MS);
+  if (typeof state.resumeWatchdogTimer?.unref === "function") {
+    state.resumeWatchdogTimer.unref();
+  }
 }
 
 /* ============ セッションアクティベータ (iOS「進捗は進むが無音」の根治) ============ */

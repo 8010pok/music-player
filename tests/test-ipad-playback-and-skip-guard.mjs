@@ -523,5 +523,68 @@ test("5-5. buildLivePlaybackSnapshot / getLastPlaybackDiagnostics: エラー未�
   strictEqual(diag.livePlayback.cachedBlobSize, 32_000_000);
 });
 
+console.log("\n=== 6. 他アプリ動画再生(Twitter等)割り込み後の端末プレイヤー再開の検証 ===");
+
+await asyncTest("6-1. 他アプリ割り込みで要素が networkState=3 に破棄されていても端末プレイヤーの executePlay() で復帰すること", async () => {
+  _setAudioElementsForTest(mockMainEl, mockStreamEl);
+  const track = { id: "ext-evict-1", title: "Interrupted Track", duration: 220 };
+  putMemoryBlob(track.id, new Blob(["ID3-mock-mp3-data"], { type: "audio/mpeg" }));
+  appState.set({ currentTrack: track, duration: 220, currentTime: 52, isPlaying: false, playbackStatus: "paused" });
+
+  const s = beginPlaybackSession(track, 0, 0);
+  s.activeElement = mockMainEl;
+  s.sourceType = "cached_blob";
+  mockMainEl.src = "blob:https://example.com/evicted-after-twitter";
+  mockMainEl.currentTime = 52;
+  mockMainEl.paused = true;
+  mockMainEl.networkState = 3; // NETWORK_NO_SOURCE (iOS background eviction)
+
+  const okRes = await executePlay(); // fromUserGesture=false (MediaSession / 端末プレイヤー)
+  strictEqual(okRes, true, "external MediaSession executePlay must recover evicted element");
+  ok(getCurrentPlaybackSession() !== s, "loadAndPlay must start a fresh playback session");
+  mockMainEl.networkState = 1;
+});
+
+await asyncTest("6-2. 端末プレイヤーの executePlay() で NotSupportedError が返った場合に loadAndPlay で自動復旧すること", async () => {
+  _setAudioElementsForTest(mockMainEl, mockStreamEl);
+  const track = { id: "ext-notsup-1", title: "Dead Pipeline Track", duration: 200 };
+  putMemoryBlob(track.id, new Blob(["ID3-mock-mp3-data"], { type: "audio/mpeg" }));
+  appState.set({ currentTrack: track, duration: 200, currentTime: 33, isPlaying: false, playbackStatus: "paused" });
+
+  const s = beginPlaybackSession(track, 0, 0);
+  s.activeElement = mockMainEl;
+  s.sourceType = "cached_blob";
+  mockMainEl.src = "blob:https://example.com/dead-after-twitter";
+  mockMainEl.currentTime = 33;
+  mockMainEl.paused = true;
+  mockMainEl.networkState = 1;
+  let firstCall = true;
+  mockMainEl.playImpl = async () => {
+    if (firstCall) {
+      firstCall = false;
+      const err = new Error("The media resource is not supported");
+      err.name = "NotSupportedError";
+      throw err;
+    }
+    mockMainEl.paused = false;
+  };
+
+  const okRes = await executePlay(); // fromUserGesture=false
+  strictEqual(okRes, true, "external MediaSession executePlay must recover on NotSupportedError");
+  ok(getCurrentPlaybackSession() !== s, "loadAndPlay must replace dead pipeline session");
+  mockMainEl.playImpl = null;
+});
+
+test("6-3. audio-engine.js: 端末プレイヤー再開で resumeSessionActivator / armResumeWatchdog / audioSession statechange / onPause 再同期が配線されていること", () => {
+  const aeCode = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf-8");
+  const execPlayIdx = aeCode.indexOf("export async function executePlay");
+  const togglePlayIdx = aeCode.indexOf("export async function togglePlay");
+  const execPlayBlock = aeCode.slice(execPlayIdx, togglePlayIdx);
+  ok(execPlayBlock.includes("resumeSessionActivator().catch(() => {});"), "executePlay must wake AVAudioSession via resumeSessionActivator");
+  ok(execPlayBlock.includes("armResumeWatchdog();"), "executePlay must arm resume watchdog after play resolves");
+  ok(aeCode.includes('audio_session_statechange'), "setupAudioSession must monitor navigator.audioSession statechange");
+  ok(aeCode.includes('audio_paused_event'), "onPause must log system interruption vs user pause");
+});
+
 console.log(`\niPad Playback & Skip Guard テスト: ${passed} 件 PASSED ✓`);
 process.exit(0);
