@@ -132,6 +132,7 @@ if (!globalThis.URL.createObjectURL) {
 const { appState } = await import("../js/state.js");
 const { putMemoryBlob } = await import("../js/store/library-db.js");
 const { detectAudioMimeFromMagic } = await import("../js/gdrive/drive-service.js");
+const { capRangeHeader } = await import("../api/drive-stream.js");
 const {
   _setAudioElementsForTest,
   beginPlaybackSession,
@@ -139,10 +140,15 @@ const {
   togglePlay,
   executePlay,
   detectPrematureEnded,
+  shouldAcceptAudioDuration,
   ensurePlayableAudioBlob,
   attemptCachedBlobRecovery,
+  applyTrackVolume,
+  setVolume,
   setQueueAndPlay,
   isAudioElementPlayingSilentPrimer,
+  _prepareStandbyForTest,
+  _teardownStandbyForTest,
 } = await import("../js/player/audio-engine.js");
 
 _setAudioElementsForTest(mockMainEl, mockStreamEl);
@@ -378,6 +384,62 @@ await asyncTest("3-3. cached_blob の MediaError code=4 (MEDIA_ERR_SRC_NOT_SUPPO
   strictEqual(badSession.isStale, true, "broken cached_blob session must be marked stale");
   ok(getCurrentPlaybackSession() !== badSession, "a new recovery playback session must be started");
   mockMainEl.error = null;
+});
+
+console.log("=== 4. v1.17.3 途中無音・途中スキップ・iPhone/iPad操作不能 対策の検証 ===");
+
+test("4-1. capRangeHeader: オープンエンドおよび 4MB 超 Range を 4MB チャンクに丸めること", () => {
+  strictEqual(capRangeHeader("bytes=0-"), "bytes=0-4194303", "open-ended start must cap at 4MB");
+  strictEqual(capRangeHeader("bytes=4194304-"), "bytes=4194304-8388607", "offset open-ended must cap at 4MB");
+  strictEqual(capRangeHeader("bytes=0-50000000"), "bytes=0-4194303", "oversized explicit range must cap at 4MB");
+  strictEqual(capRangeHeader("bytes=0-1023"), "bytes=0-1023", "small range must remain unchanged");
+});
+
+test("4-2. shouldAcceptAudioDuration: 保存 duration 未取得時でもファイルサイズに不整合な極短尺を拒否すること", () => {
+  strictEqual(shouldAcceptAudioDuration(0, 39, { fileSize: 10_000_000, isFlac: false }), false, "10MB MP3 reported as 39s must be rejected");
+  strictEqual(shouldAcceptAudioDuration(0, 240, { fileSize: 10_000_000, isFlac: false }), true, "10MB MP3 reported as 240s must be accepted");
+  strictEqual(shouldAcceptAudioDuration(0, 10, { fileSize: 40_000_000, isFlac: true }), false, "40MB FLAC reported as 10s must be rejected");
+  strictEqual(shouldAcceptAudioDuration(0, 220, { fileSize: 40_000_000, isFlac: true }), true, "40MB FLAC reported as 220s must be accepted");
+});
+
+await asyncTest("4-3. applyTrackVolume 後の遅延 volumechange (macrotask) が state.userVolume を減衰破壊しないこと", async () => {
+  setVolume(1.0);
+  const normTrack = { id: "norm-1", normalized: true, normalizedType: "non-destructive", normalizedGainDb: -12 };
+  applyTrackVolume(mockMainEl, normTrack);
+  ok(mockMainEl.volume < 0.3, `normalized volume should be attenuated, got ${mockMainEl.volume}`);
+  // microtask 完了後（Safari の macrotask volumechange を模擬）
+  await Promise.resolve();
+  await Promise.resolve();
+  mockMainEl.dispatchEvent(new Event("volumechange"));
+  // 次曲（通常曲）に適用したとき、userVolume が 1.0 のまま保たれていること
+  const normalTrack = { id: "normal-2" };
+  applyTrackVolume(mockMainEl, normalTrack);
+  strictEqual(mockMainEl.volume, 1.0, "userVolume must NOT compound-decay after normalized track volumechange");
+});
+
+test("4-4. iPhone / iPad (isAppleDevice=true) では prepareStandby が要素切替スタンバイを作らないこと", () => {
+  _teardownStandbyForTest();
+  const rec = _prepareStandbyForTest({ id: "apple-sb-1", title: "Track", duration: 180 }, new Blob(["audio"], { type: "audio/mpeg" }));
+  strictEqual(rec, null, "Apple devices must stay on single active audio element for AVAudioSession stability");
+});
+
+test("4-5. eq.js: onEqContextStateChange と audio-engine.js の statechange / onTimeUpdate 自動復旧配線が存在すること", () => {
+  const eqCode = fs.readFileSync(path.join(__dirname, "../js/player/eq.js"), "utf-8");
+  const aeCode = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf-8");
+  ok(eqCode.includes("export function onEqContextStateChange("), "eq.js must export onEqContextStateChange");
+  ok(eqCode.includes('addEventListener("statechange"'), "eq.js must listen for AudioContext statechange");
+  ok(aeCode.includes("onEqContextStateChange("), "audio-engine.js must subscribe to onEqContextStateChange");
+  ok(aeCode.includes("lastEqCtxCheckAt"), "audio-engine.js must check AudioContext state periodically in onTimeUpdate");
+  ok(aeCode.includes("shouldOnlyUseCached"), "schedulePreload must not fetch uncached Drive tracks while proxy streaming is enabled");
+});
+
+test("4-6. app.js & view-player.js & views.css: SW リロード遅延・seekBar 安全弁・touch-action 対策が入っていること", () => {
+  const appCode = fs.readFileSync(path.join(__dirname, "../js/app.js"), "utf-8");
+  const vpCode = fs.readFileSync(path.join(__dirname, "../js/ui/view-player.js"), "utf-8");
+  const cssCode = fs.readFileSync(path.join(__dirname, "../css/views.css"), "utf-8");
+  ok(appCode.includes("triggerReloadOnce"), "app.js must defer SW controllerchange reload while playing");
+  ok(vpCode.includes("armSeekSafetyReset"), "view-player.js must guard seekBar isSeeking against stuck touch events");
+  ok(cssCode.includes("touch-action: manipulation"), "views.css must set touch-action: manipulation on player controls");
 });
 
 console.log(`\niPad Playback & Skip Guard テスト: ${passed} 件 PASSED ✓`);

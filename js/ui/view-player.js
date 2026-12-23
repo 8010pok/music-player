@@ -236,7 +236,15 @@ export function setupSwipeDismiss(playerView, dragHandleWrap, options = {}) {
 
   const onPointerDown = (e) => {
     if (isClosing || isCleanedUp) return;
-    if (activePointerId !== null) return;
+    if (activePointerId !== null) {
+      // iOS コントロールセンター/通知センター等で pointerup/pointercancel が取りこぼされた場合の固着防止
+      const now = (typeof performance !== "undefined" && typeof performance.now === "function") ? performance.now() : Date.now();
+      if (!isDragging && now - startTime > 1500) {
+        cancelDrag(false);
+      } else {
+        return;
+      }
+    }
 
     // ボタン・入力・インタラクティブ要素からの開始を絶対防止
     if (e.target && typeof e.target.closest === "function") {
@@ -1124,26 +1132,40 @@ export async function mount(root) {
   };
   // ドラッグ中 (input) はプレビュー表示のみ更新し、指を離した瞬間 (change) に1回だけ seekTo を実行する
   // （Google Drive ストリーミングや iOS Safari で毎フレーム seekTo が連打され音切れ・再バッファリングする問題を防止）
+  let seekSafetyTimer = null;
+  const armSeekSafetyReset = () => {
+    if (seekSafetyTimer) clearTimeout(seekSafetyTimer);
+    // iOS Safari で pointerup / change が取りこぼされても isSeeking が永久固着しない安全弁
+    seekSafetyTimer = setTimeout(() => {
+      isSeeking = false;
+      if (refs.seekPreviewTip) refs.seekPreviewTip.hidden = true;
+    }, 6000);
+  };
+  const endSeekDrag = () => {
+    if (seekSafetyTimer) {
+      clearTimeout(seekSafetyTimer);
+      seekSafetyTimer = null;
+    }
+    isSeeking = false;
+    if (refs.seekPreviewTip) refs.seekPreviewTip.hidden = true;
+  };
   refs.seekBar.addEventListener("input", () => {
     isSeeking = true;
+    armSeekSafetyReset();
     updateSeekFillAndPreview(true);
   });
   refs.seekBar.addEventListener("change", () => {
-    isSeeking = false;
+    endSeekDrag();
     updateSeekFillAndPreview(false);
     const dur = appState.get().duration || 0;
     if (dur <= 0) return;
     seekTo((+refs.seekBar.value) * dur / 1000);
   });
-  refs.seekBar.addEventListener("pointerdown", () => { isSeeking = true; });
-  refs.seekBar.addEventListener("pointerup", () => {
-    isSeeking = false;
-    if (refs.seekPreviewTip) refs.seekPreviewTip.hidden = true;
-  });
-  refs.seekBar.addEventListener("pointercancel", () => {
-    isSeeking = false;
-    if (refs.seekPreviewTip) refs.seekPreviewTip.hidden = true;
-  });
+  refs.seekBar.addEventListener("pointerdown", () => { isSeeking = true; armSeekSafetyReset(); });
+  refs.seekBar.addEventListener("pointerup", endSeekDrag);
+  refs.seekBar.addEventListener("pointercancel", endSeekDrag);
+  refs.seekBar.addEventListener("touchend", endSeekDrag, { passive: true });
+  refs.seekBar.addEventListener("touchcancel", endSeekDrag, { passive: true });
   // 右側の時間表示タップで「残り時間 (-1:23)」⇔「合計時間 (3:45)」を切替
   if (refs.tDur) {
     refs.tDur.classList.add("is-clickable-time");

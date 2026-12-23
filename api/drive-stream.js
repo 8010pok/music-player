@@ -114,6 +114,35 @@ function resolveMimeType(upstreamContentType, extHint) {
   return upstreamContentType;
 }
 
+const MAX_RANGE_CHUNK_BYTES = 4 * 1024 * 1024; // 4MB チャンク上限（Vercel Edge 長時間ストリーム途中切断防止）
+
+/**
+ * オープンエンド (bytes=START-) または 4MB 超の巨大 Range 要求を 4MB チャンクに丸める。
+ * Safari / iOS AVPlayer は 206 Partial Content の Content-Range (例: bytes 0-4194303/41943040) から
+ * 総ファイル長を正確に把握し、後続チャンクを自動で継ぎ目なく要求するため、
+ * Edge Function の長時間ストリーム強制切断による途中無音・途中スキップを防げる。
+ * @param {string} rawRange
+ * @param {number} [maxChunkBytes=MAX_RANGE_CHUNK_BYTES]
+ * @returns {string}
+ */
+export function capRangeHeader(rawRange, maxChunkBytes = MAX_RANGE_CHUNK_BYTES) {
+  const trimmed = String(rawRange || "").trim();
+  const m = trimmed.match(/^bytes=(\d+)-(\d*)$/);
+  if (!m) return trimmed;
+  const start = parseInt(m[1], 10);
+  if (!Number.isFinite(start) || start < 0) return trimmed;
+  const endStr = m[2];
+  if (!endStr) {
+    return `bytes=${start}-${start + maxChunkBytes - 1}`;
+  }
+  const end = parseInt(endStr, 10);
+  if (!Number.isFinite(end) || end < start) return trimmed;
+  if (end - start + 1 > maxChunkBytes) {
+    return `bytes=${start}-${start + maxChunkBytes - 1}`;
+  }
+  return trimmed;
+}
+
 export default async function handler(req) {
   // 1. メソッド制限 (GET, HEAD のみ)
   if (req.method !== "GET" && req.method !== "HEAD") {
@@ -201,9 +230,10 @@ export default async function handler(req) {
     "Authorization": `Bearer ${token}`,
   };
 
-  const clientRange = req.headers.get("range");
-  if (clientRange) {
-    if (!/^bytes=\d*-\d*$/.test(clientRange.trim())) {
+  const rawClientRange = req.headers.get("range");
+  let clientRange = null;
+  if (rawClientRange) {
+    if (!/^bytes=\d*-\d*$/.test(rawClientRange.trim())) {
       return new Response(JSON.stringify({ error: "Invalid Range header", code: "INVALID_RANGE" }), {
         status: 400,
         headers: {
@@ -213,7 +243,8 @@ export default async function handler(req) {
         },
       });
     }
-    initialHeaders["Range"] = clientRange.trim();
+    clientRange = req.method === "GET" ? capRangeHeader(rawClientRange) : rawClientRange.trim();
+    initialHeaders["Range"] = clientRange;
   }
 
   try {

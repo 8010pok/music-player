@@ -409,10 +409,24 @@ async function main() {
         });
       });
       navigator.serviceWorker.addEventListener("controllerchange", () => {
-        // 新しい Service Worker がページを制御したら最新キャッシュを反映
+        // 新しい Service Worker がページを制御したら最新キャッシュを反映（最大1回）
+        // 再生中の突然の音切れ・強制リロードを防ぐため、再生中は一時停止・終了時まで遅延する
         if (!window.__swReloaded) {
-          window.__swReloaded = true;
-          window.location.reload();
+          const triggerReloadOnce = () => {
+            if (window.__swReloaded) return;
+            window.__swReloaded = true;
+            window.location.reload();
+          };
+          if (appState.get().isPlaying) {
+            const unsubSw = appState.subscribe(["isPlaying"], (s) => {
+              if (!s.isPlaying) {
+                unsubSw();
+                triggerReloadOnce();
+              }
+            });
+          } else {
+            triggerReloadOnce();
+          }
         }
       });
     } catch (e) {

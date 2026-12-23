@@ -5949,3 +5949,13 @@
     grid-column: 4 / 5;
   }
 }
+
+/* iPhone / iPad Safari: コントロールボタンのダブルタップズーム遅延とタッチ無反応を防止 */
+.player-controls .icon-btn,
+.player-secondary .icon-btn,
+.player-footer-bar button,
+.player-top-bar button,
+.mini-controls .mini-btn {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}

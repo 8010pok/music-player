@@ -30,6 +30,34 @@ import { getPublic } from "../store/settings.js";
 let ctx = null;
 let source = null;
 
+// AudioContext の状態変化 (suspended / interrupted -> running 等) 通知フック
+const eqStateListeners = new Set();
+const observedContexts = new WeakSet();
+
+/**
+ * AudioContext の statechange を購読する
+ * @param {(state: string) => void} cb
+ * @returns {() => void} unsubscribe
+ */
+export function onEqContextStateChange(cb) {
+  if (typeof cb === "function") eqStateListeners.add(cb);
+  return () => { eqStateListeners.delete(cb); };
+}
+
+function attachContextStateListener(targetCtx) {
+  if (!targetCtx || typeof targetCtx.addEventListener !== "function") return;
+  if (observedContexts.has(targetCtx)) return;
+  observedContexts.add(targetCtx);
+  try {
+    targetCtx.addEventListener("statechange", () => {
+      const st = targetCtx.state || "unknown";
+      for (const cb of eqStateListeners) {
+        try { cb(st); } catch {}
+      }
+    });
+  } catch {}
+}
+
 // 各 Node の参照
 let preampGain = null;
 let highPass = null;
@@ -87,9 +115,13 @@ export function applyEffectsSetting(audioEl, enabled) {
     bypassAll();
     return;
   }
-  if (ctx) return; // 既に初期化済み
+  if (ctx) {
+    attachContextStateListener(ctx);
+    return; // 既に初期化済み
+  }
   try {
     ctx = new (window.AudioContext || window.webkitAudioContext)();
+    attachContextStateListener(ctx);
     source = ctx.createMediaElementSource(audioEl);
 
     // --- プリアンプ ---
