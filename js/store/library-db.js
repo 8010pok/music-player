@@ -663,9 +663,14 @@ export async function getBlob(id, { signal = null } = {}) {
     }
   }
   if (row && row.blob) {
-    putMemoryBlob(id, row.blob);
-    ensureTrackMetadataInBackground(id, row.blob);
-    return row.blob;
+    if (typeof row.blob.size === "number" && row.blob.size <= 0) {
+      console.warn("[library-db] 0バイト破損キャッシュを破棄します:", id);
+      await deleteCachedBlob(id).catch(() => {});
+    } else {
+      putMemoryBlob(id, row.blob);
+      ensureTrackMetadataInBackground(id, row.blob);
+      return row.blob;
+    }
   }
 
   // Google Drive 音源でローカル未キャッシュの場合、Google Drive から取得してキャッシュ
@@ -717,7 +722,7 @@ export async function getBlob(id, { signal = null } = {}) {
  * @returns {Promise<void>}
  */
 export async function saveBlob(id, blob) {
-  if (!id || !blob) return;
+  if (!id || !blob || (typeof blob.size === "number" && blob.size <= 0)) return;
   await withWriteRetry(async () => {
     const wdb = await openDb();
     const tx = wdb.transaction("blobs", "readwrite");

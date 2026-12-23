@@ -1495,9 +1495,12 @@ export async function fetchDriveAudioBlob(fileId, { onProgress, maxRetries = 3, 
       }
 
       // プログレス監視付きのダウンロード
+      const hasContentEncoding = Boolean(res.headers.get("Content-Encoding"));
+      const contentLengthHeader = res.headers.get("Content-Length");
+      const expectedTotal = (!hasContentEncoding && contentLengthHeader) ? parseInt(contentLengthHeader, 10) : 0;
+
       if (typeof onProgress === "function" && res.body) {
-        const contentLength = res.headers.get("Content-Length");
-        const total = contentLength ? parseInt(contentLength, 10) : 0;
+        const total = expectedTotal > 0 ? expectedTotal : 0;
         const reader = res.body.getReader();
         const chunks = [];
         let loaded = 0;
@@ -1514,6 +1517,9 @@ export async function fetchDriveAudioBlob(fileId, { onProgress, maxRetries = 3, 
             try { onProgress(loaded, total); } catch (_) {}
           }
         }
+        if (total > 0 && loaded < total) {
+          throw new Error(`Google Drive ダウンロードが途中で切断されました (${loaded}/${total} bytes)`);
+        }
         try { onProgress(loaded, total || loaded); } catch (_) {}
 
         let contentType = res.headers.get("Content-Type") || "";
@@ -1523,6 +1529,9 @@ export async function fetchDriveAudioBlob(fileId, { onProgress, maxRetries = 3, 
 
       const contentType = res.headers.get("Content-Type") || "";
       const resBlob = await res.blob();
+      if (expectedTotal > 0 && resBlob.size < expectedTotal) {
+        throw new Error(`Google Drive ダウンロードが途中で切断されました (${resBlob.size}/${expectedTotal} bytes)`);
+      }
       return await normalizeFetchedDriveAudioBlob(resBlob, contentType);
     } catch (err) {
       lastError = err;

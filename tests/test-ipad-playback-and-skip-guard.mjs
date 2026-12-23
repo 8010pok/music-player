@@ -142,6 +142,7 @@ const {
   detectPrematureEnded,
   shouldAcceptAudioDuration,
   ensurePlayableAudioBlob,
+  isCachedBlobSuspect,
   attemptCachedBlobRecovery,
   applyTrackVolume,
   setVolume,
@@ -440,6 +441,45 @@ test("4-6. app.js & view-player.js & views.css: SW リロード遅延・seekBar 
   ok(appCode.includes("triggerReloadOnce"), "app.js must defer SW controllerchange reload while playing");
   ok(vpCode.includes("armSeekSafetyReset"), "view-player.js must guard seekBar isSeeking against stuck touch events");
   ok(cssCode.includes("touch-action: manipulation"), "views.css must set touch-action: manipulation on player controls");
+});
+
+console.log("\n=== 5. ダウンロード済み・キャッシュ済み音源 (cached_blob) の途中切断検知・自己修復の検証 ===");
+
+test("5-1. isCachedBlobSuspect: 空/HTML/JSON と fileSize 比 98% 未満の不完全 Drive キャッシュを検知すること", () => {
+  strictEqual(isCachedBlobSuspect(null, { id: "gd-a", fileSize: 5_000_000 }), true, "null blob must be suspect");
+  strictEqual(isCachedBlobSuspect(new Blob([], { type: "audio/mpeg" }), { id: "gd-a", fileSize: 5_000_000 }), true, "0-byte blob must be suspect");
+  strictEqual(isCachedBlobSuspect(new Blob(["<html>err</html>"], { type: "text/html" }), { id: "gd-a", fileSize: 5_000_000 }), true, "HTML blob must be suspect");
+
+  const truncated = { size: 2_000_000, type: "audio/mpeg" };
+  strictEqual(isCachedBlobSuspect(truncated, { id: "gd-trunc", fileSize: 5_000_000 }), true, "40% truncated Drive blob must be suspect");
+
+  const complete = { size: 4_950_000, type: "audio/mpeg" };
+  strictEqual(isCachedBlobSuspect(complete, { id: "gd-ok", fileSize: 5_000_000 }), false, "99% Drive blob must be accepted");
+
+  const localSmall = { size: 100_000, type: "audio/mpeg" };
+  strictEqual(isCachedBlobSuspect(localSmall, { id: "local-1", fileSize: 5_000_000 }), false, "non-Drive local blob should not be rejected by fileSize check");
+});
+
+test("5-2. detectPrematureEnded: 途中切断した Drive cached_blob (elDur=90, track.duration=240) を誤って正常終了扱いしないこと", () => {
+  const res = detectPrematureEnded(
+    { currentTime: 90, duration: 90 },
+    { id: "gd-trunc-1", duration: 240, fileSize: 8_000_000 },
+    { sourceType: "cached_blob" }
+  );
+  strictEqual(res.premature, true, "truncated Drive cached_blob must trigger premature ended recovery");
+  strictEqual(res.isTruncatedDriveCache, true, "must flag isTruncatedDriveCache=true");
+  strictEqual(res.expectedDuration, 240, "must use track.duration when cached blob is truncated");
+});
+
+test("5-3. drive-service / library-db / audio-engine: Content-Length 検証・0バイト破棄・revoke 猶予 8s が入っていること", () => {
+  const dsCode = fs.readFileSync(path.join(__dirname, "../js/gdrive/drive-service.js"), "utf-8");
+  const dbCode = fs.readFileSync(path.join(__dirname, "../js/store/library-db.js"), "utf-8");
+  const aeCode = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf-8");
+  ok(dsCode.includes("expectedTotal > 0 && resBlob.size < expectedTotal"), "drive-service must reject truncated res.blob()");
+  ok(dsCode.includes("total > 0 && loaded < total"), "drive-service must reject truncated streamed downloads");
+  ok(dbCode.includes("row.blob.size <= 0"), "library-db getBlob must discard 0-byte cached blobs");
+  ok(aeCode.includes("_skipTruncatedCacheRetry"), "audio-engine must guard truncated cache eviction retry");
+  ok(aeCode.includes("8000"), "audio-engine must wait 8000ms before revoking old blob URLs");
 });
 
 console.log(`\niPad Playback & Skip Guard テスト: ${passed} 件 PASSED ✓`);

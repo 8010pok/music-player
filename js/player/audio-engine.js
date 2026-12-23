@@ -228,6 +228,27 @@ function createPlayableBlobUrl(blob, track = null) {
 }
 
 /**
+ * キャッシュ済み Blob が空・HTML/JSONエラー・または途中切断で不完全（fileSize 比 98% 未満）かを判定する。
+ * @param {Blob|null} blob
+ * @param {object|null} [track]
+ * @returns {boolean}
+ */
+export function isCachedBlobSuspect(blob, track = null) {
+  if (!blob) return true;
+  if (typeof blob.size !== "number" || blob.size <= 0) return true;
+  const curType = String(blob.type || "").split(";")[0].trim().toLowerCase();
+  if (curType.includes("text/html") || curType.includes("application/json")) return true;
+  // Google Drive 曲で既知の fileSize (>100KB) があり、キャッシュ済み Blob が 98% 未満なら途中切断と判定
+  if (track && isDriveTrack(track)) {
+    const expectedSize = Number(track.fileSize || 0);
+    if (isFinite(expectedSize) && expectedSize > 100_000 && blob.size < expectedSize * 0.98) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * 未キャッシュの Google Drive ストリーミングをバイパスして即時 Blob 取得を行うべきか判定
  * - iOS / iPadOS (Safari / WebKit) または PWA standalone: Google Drive の Range ストリーミング (application/octet-stream) を
  *   WebKit が直接デコードできず 10〜15秒の stall / watchdog 待ちが発生することが実証されているため即時 Blob 取得する
@@ -1762,14 +1783,19 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
       // 1. インメモリ Blob キャッシュにある場合は 0ms で即座に Object URL を生成
       const memBlob = getMemoryBlob(trackId);
       if (memBlob) {
-        const url = createPlayableBlobUrl(memBlob, trackObj);
-        if (!url) {
-          prewarmCache.delete(trackId);
-          return null;
+        if (isCachedBlobSuspect(memBlob, trackObj)) {
+          evictMemoryBlob(trackId);
+          if (isDrive) deleteCachedBlob(trackId).catch(() => {});
+        } else {
+          const url = createPlayableBlobUrl(memBlob, trackObj);
+          if (!url) {
+            prewarmCache.delete(trackId);
+            return null;
+          }
+          entry.objectUrl = url;
+          entry.isStream = false;
+          return url;
         }
-        entry.objectUrl = url;
-        entry.isStream = false;
-        return url;
       }
 
       // 2. Google Drive 曲の事前準備
@@ -1835,6 +1861,12 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
 
       const blob = await getBlob(trackId);
       if (!blob || prewarmCache.get(trackId) !== entry) {
+        if (prewarmCache.get(trackId) === entry) prewarmCache.delete(trackId);
+        return null;
+      }
+      if (isCachedBlobSuspect(blob, trackObj)) {
+        evictMemoryBlob(trackId);
+        if (isDrive) deleteCachedBlob(trackId).catch(() => {});
         if (prewarmCache.get(trackId) === entry) prewarmCache.delete(trackId);
         return null;
       }
@@ -3602,6 +3634,11 @@ function schedulePreload() {
       // 取得中に曲が変わっていたら破棄 (stale)
       if (token !== state.preloadToken) return;
       if (!blob) return; // 見つからない → ended 時に fallback (loadAndPlay) でスキップ判定
+      if (isCachedBlobSuspect(blob, track)) {
+        evictMemoryBlob(targetId);
+        if (isDriveTrack(track)) deleteCachedBlob(targetId).catch(() => {});
+        return;
+      }
       const url = createPlayableBlobUrl(blob, track);
       if (!url) return;
       // createObjectURL までの間に再度変化していないか最終確認
@@ -3772,9 +3809,9 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
     if (myToken === state.transitionToken) state.transitioning = false;
   };
 
-  // 旧 URL は再生が新 URL に確実に移ってから遅延 revoke
+  // 旧 URL は再生が新 URL に確実に移ってから遅延 revoke (iOS/iPadOS WebKit の非同期デコーダ参照切れ防止)
   if (oldUrl && oldUrl !== url && oldUrl.startsWith("blob:")) {
-    setTimeout(() => { try { URL.revokeObjectURL(oldUrl); } catch {} }, 2000);
+    setTimeout(() => { try { URL.revokeObjectURL(oldUrl); } catch {} }, 8000);
   }
 
   if (playPromise && typeof playPromise.then === "function") {
@@ -4713,7 +4750,7 @@ function isSupersededTransition(myToken, ownUrl) {
   return true;
 }
 
-async function loadAndPlay(track, { startTime = 0 } = {}) {
+async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = false } = {}) {
   if (!track) return;
   const t0 = (typeof performance !== "undefined" && typeof performance.now === "function") ? performance.now() : Date.now();
   const session = beginPlaybackSession(track, state.queueIndex, startTime);
@@ -4805,8 +4842,16 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
   if (!targetUrl) {
     const memBlob = getMemoryBlob(track.id);
     if (memBlob) {
-      targetUrl = createPlayableBlobUrl(memBlob, track);
-      if (targetUrl) logPerfMark(track.id, "memory_lru_hit", t0);
+      if (isCachedBlobSuspect(memBlob, track)) {
+        console.warn("[audio-engine] 不完全なメモリキャッシュ Blob を検知したため破棄します:", track.id, memBlob.size, track.fileSize);
+        evictMemoryBlob(track.id);
+        if (isDrive || isDriveTrack(track)) {
+          deleteCachedBlob(track.id).catch(() => {});
+        }
+      } else {
+        targetUrl = createPlayableBlobUrl(memBlob, track);
+        if (targetUrl) logPerfMark(track.id, "memory_lru_hit", t0);
+      }
     }
   }
 
@@ -5029,6 +5074,17 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
       } catch (_) {}
     }
     if (blob) {
+      if (!_skipTruncatedCacheRetry && (isDrive || isDriveTrack(track)) && isCachedBlobSuspect(blob, track)) {
+        console.warn("[audio-engine] 不完全なキャッシュ Blob を検知したため破棄して Drive から再取得します:", track.id, blob.size, track.fileSize);
+        recordSessionDiagEvent("truncated_cached_blob_evicted", `${blob.size}/${track.fileSize || 0}`);
+        evictMemoryBlob(track.id);
+        await deleteCachedBlob(track.id).catch(() => {});
+        if (myToken === state.transitionToken) {
+          session.isStale = true;
+          return loadAndPlay(track, { startTime, _skipTruncatedCacheRetry: true });
+        }
+        return;
+      }
       targetUrl = createPlayableBlobUrl(blob, track);
     }
   }
@@ -5342,9 +5398,9 @@ async function loadAndPlay(track, { startTime = 0 } = {}) {
     // 保険: promise が解決しない異常時でも 1.5 秒後に transitioning を解除
     setTimeout(clearTransitioning, 1500);
 
-    // 旧 URL は再生が新 URL に確実に移ってから遅延 revoke
+    // 旧 URL は再生が新 URL に確実に移ってから遅延 revoke (iOS/iPadOS WebKit の非同期デコーダ参照切れ防止)
     if (oldUrl && oldUrl !== targetUrl && oldUrl.startsWith("blob:")) {
-      setTimeout(() => { try { URL.revokeObjectURL(oldUrl); } catch {} }, 2000);
+      setTimeout(() => { try { URL.revokeObjectURL(oldUrl); } catch {} }, 8000);
     }
   } finally {
     // 状態更新は onPlaying または catch で確定済み
@@ -5714,18 +5770,27 @@ export function detectPrematureEnded(el, track, session) {
     session?.sourceType === "drive_stream"
   );
   // ストリーミング中は audioEl.duration と track.duration の大きい方を基準とし、
-  // ローカル/キャッシュ Blob はブラウザが全バイトを保持しているため audioEl.duration を優先する
-  const expectedDur = isStreaming
+  // Google Drive のキャッシュ済み Blob も、途中切断で elDur が trackDur より大幅に短い場合は
+  // trackDur を基準にして誤った次曲スキップを抑止する。
+  const isTruncatedDriveCache = Boolean(
+    track &&
+    isDriveTrack(track) &&
+    trackDur >= 15 &&
+    elDur > 0 &&
+    elDur < trackDur - 5 &&
+    elDur < trackDur * 0.95
+  );
+  const expectedDur = (isStreaming || isTruncatedDriveCache)
     ? Math.max(elDur, trackDur)
     : (elDur > 0 ? elDur : trackDur);
 
   if (expectedDur < 15) {
-    return { premature: false, currentTime: cur, expectedDuration: expectedDur };
+    return { premature: false, currentTime: cur, expectedDuration: expectedDur, isTruncatedDriveCache: false };
   }
   // 終端より 5秒以上 かつ 全体の 5%以上 手前で ended が発火した場合は途中切断と判定
   const margin = Math.max(5, expectedDur * 0.05);
   const premature = cur < expectedDur - margin;
-  return { premature, currentTime: cur, expectedDuration: expectedDur };
+  return { premature, currentTime: cur, expectedDuration: expectedDur, isTruncatedDriveCache };
 }
 
 function onEnded() {
@@ -5759,6 +5824,23 @@ function onEnded() {
       if (state.prematureEndRecoveryCount < MAX_PREMATURE_END_RETRIES) {
         const attempt = state.prematureEndRecoveryCount;
         state.prematureEndRecoveryCount++;
+        // Drive キャッシュ済み Blob が途中切断していた場合は同一要素でリシークしても先へ進めないため、
+        // 即座に破損キャッシュを破棄して Drive から同位置で再再生する
+        if (prematureCheck.isTruncatedDriveCache && session?.sourceType === "cached_blob" && isDriveTrack(curTrack)) {
+          console.warn("[audio-engine] 途中切断した Drive キャッシュを破棄して同位置から復帰します:", curTrack.id, resumePos);
+          recordSessionDiagEvent("truncated_cache_ended_evict", curTrack.id);
+          evictMemoryBlob(curTrack.id);
+          prewarmCache.delete(curTrack.id);
+          if (session) session.isStale = true;
+          deleteCachedBlob(curTrack.id)
+            .catch(() => {})
+            .finally(() => {
+              loadAndPlay(curTrack, { startTime: resumePos, _skipTruncatedCacheRetry: true }).catch((err) => {
+                console.warn("[audio-engine] 途中切断キャッシュ破棄後の自動復帰失敗:", err);
+              });
+            });
+          return;
+        }
         // 1回目は同一要素で同期的に再シーク＋play()（バックグラウンド/ロック画面でも AudioSession を維持しやすい）
         if (attempt === 0 && curEl && curEl.src && !isAudioElementPlayingSilentPrimer(curEl)) {
           try {
