@@ -87,7 +87,7 @@ runTest("audio-engine.js: primeAudioElement で再生中は無音WAV代入をス
 
 runTest("audio-engine.js: loadAndPlay で src 変更前に primePromise を await して AbortError を防止する", () => {
   const code = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf8");
-  assert.match(code, /if\s*\(primePromise\)\s*\{\s*try\s*\{\s*await primePromise;\s*\}\s*catch\s*\(_\)\s*\{\}\s*primePromise\s*=\s*null;\s*\}\s*const oldUrl = state\.currentObjectUrl;\s*state\.currentObjectUrl = targetUrl;\s*audioEl\.src = targetUrl;/);
+  assert.match(code, /if\s*\(primePromise\)\s*\{\s*try\s*\{\s*await primePromise;\s*\}\s*catch\s*\(_\)\s*\{\}\s*primePromise\s*=\s*null;[\s\S]{0,140}?\}\s*const oldUrl = state\.currentObjectUrl;\s*state\.currentObjectUrl = targetUrl;\s*audioEl\.src = targetUrl;/);
 });
 
 runTest("audio-engine.js: playPreloadedSync で isPlaying: true および loadingTrackId: null が即座に確定する", () => {

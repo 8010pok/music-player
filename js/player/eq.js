@@ -172,10 +172,11 @@ export function applyEffectsSetting(audioEl, enabled) {
     lowPass.Q.value = 0.7;
 
     // --- ピッチシフター (キーチェンジ) Dry/Wet ノード ---
+    // AudioWorklet ロード完了前や非対応環境で無音にならないよう、初期状態は必ず Dry=1 / Wet=0 とする
     pitchDryGain = ctx.createGain();
-    pitchDryGain.gain.value = currentKeyShift === 0 ? 1.0 : 0.0;
+    pitchDryGain.gain.value = 1.0;
     pitchWetGain = ctx.createGain();
-    pitchWetGain.gain.value = currentKeyShift === 0 ? 0.0 : 1.0;
+    pitchWetGain.gain.value = 0.0;
 
     // --- 出力監視用 AnalyserNode (無音検知・RMS計測用) ---
     outputAnalyser = ctx.createAnalyser();
@@ -496,7 +497,8 @@ async function ensurePitchShifterLoaded(audioCtx, sourceNode) {
       src.connect(pitchShifterNode).connect(pitchWetGain).connect(msInput);
     }
     if (currentKeyShift !== 0) {
-      pitchShifterNode.port.postMessage({ type: "setSemitones", semitones: currentKeyShift });
+      workletMessageGeneration++;
+      pitchShifterNode.port.postMessage({ type: "setSemitones", semitones: currentKeyShift, generation: workletMessageGeneration });
       if (pitchDryGain && pitchWetGain) {
         pitchDryGain.gain.setValueAtTime(0, audioCtx.currentTime);
         pitchWetGain.gain.setValueAtTime(1, audioCtx.currentTime);
@@ -796,21 +798,40 @@ export function recoverAudioGraph(audioEl, { keyShift } = {}) {
   try { lowPass?.disconnect(); } catch (_) {}
   try { outputAnalyser?.disconnect(); } catch (_) {}
 
-  // グラフを安全に再接続
-  let node = source.connect(preampGain).connect(highPass);
-  for (const f of EQ_BANDS) {
-    node = node.connect(eqFilters[String(f)]);
-  }
-  node = node.connect(bassBoost);
-  node.connect(pitchDryGain).connect(msInput);
-
-  if (pitchShifterNode && pitchWetGain) {
-    try {
-      node.connect(pitchShifterNode).connect(pitchWetGain).connect(msInput);
-    } catch (_) {}
+  // グラフを安全に再接続（初回初期化が途中で失敗して下流ノードが欠けている場合は直結フォールバック）
+  const hasFullChain = Boolean(
+    preampGain && highPass && bassBoost && pitchDryGain && msInput &&
+    msMerger && panner && compressor && lowPass && outputAnalyser &&
+    EQ_BANDS.every((f) => eqFilters[String(f)])
+  );
+  if (!hasFullChain) {
+    try { source.connect(ctx.destination); } catch (_) {}
+    resumeEqContext().catch(() => {});
+    return;
   }
 
-  msMerger.connect(panner).connect(compressor).connect(lowPass).connect(outputAnalyser).connect(ctx.destination);
+  try {
+    let node = source.connect(preampGain).connect(highPass);
+    for (const f of EQ_BANDS) {
+      node = node.connect(eqFilters[String(f)]);
+    }
+    node = node.connect(bassBoost);
+    node.connect(pitchDryGain).connect(msInput);
+
+    if (pitchShifterNode && pitchWetGain) {
+      try {
+        node.connect(pitchShifterNode).connect(pitchWetGain).connect(msInput);
+      } catch (_) {}
+    }
+
+    msMerger.connect(panner).connect(compressor).connect(lowPass).connect(outputAnalyser).connect(ctx.destination);
+  } catch (e) {
+    console.warn("[eq] recoverAudioGraph 再結線失敗、直結フォールバックします:", e);
+    try { source.disconnect(); } catch (_) {}
+    try { source.connect(ctx.destination); } catch (_) {}
+    resumeEqContext().catch(() => {});
+    return;
+  }
 
   // 3. ユーザー設定（EQ、プリアンプ、低音、コンプレッサー、パン、MS、ノイズ除去）を再適用
   const pub = getPublic() || {};

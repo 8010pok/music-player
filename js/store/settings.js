@@ -109,20 +109,27 @@ export async function getSecret() {
   }
 }
 
+let _secretWriteQueue = Promise.resolve();
+
 /**
  * 秘匿情報を保存（部分更新）
  * @param {Partial<{apiKey: string, apiSecret: string, sessionKey: string}>} patch
  */
-export async function setSecret(patch) {
-  const cur = (await getSecret()) || {};
-  const next = { ...cur };
-  for (const k of SECRET_KEYS) {
-    if (k in patch) next[k] = patch[k];
-  }
-  const json = JSON.stringify(next);
-  const enc = await encryptString(json);
-  localStorage.setItem(KEY_SECRET, enc);
-  return next;
+export function setSecret(patch) {
+  const run = async () => {
+    const cur = (await getSecret()) || {};
+    const next = { ...cur };
+    for (const k of SECRET_KEYS) {
+      if (k in patch) next[k] = patch[k];
+    }
+    const json = JSON.stringify(next);
+    const enc = await encryptString(json);
+    localStorage.setItem(KEY_SECRET, enc);
+    return next;
+  };
+  const nextPromise = _secretWriteQueue.catch(() => {}).then(run);
+  _secretWriteQueue = nextPromise.catch(() => {});
+  return nextPromise;
 }
 
 /**

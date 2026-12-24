@@ -38,8 +38,9 @@ export async function parseM4a(blob) {
   }
 
   // 音声プロパティ補完（ビットレート未取得時は fileSize/duration から算出）
-  if (meta.duration > 0 && blob && blob.size > 0) {
-    const calcBr = Math.round((blob.size * 8) / meta.duration / 1000);
+  const totalSize = (blob && blob._fullFileSize) || (blob && !blob._isPartialHeader ? blob.size : 0);
+  if (meta.duration > 0 && totalSize > 0) {
+    const calcBr = Math.round((totalSize * 8) / meta.duration / 1000);
     if (!meta.audioProps) {
       meta.audioProps = {
         codec: "AAC",

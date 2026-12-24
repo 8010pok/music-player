@@ -49,6 +49,7 @@ const RASTER_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp|gif|avif|bmp);base64
 
 export function getArtworkUrl(track) {
   if (!track || !track.id) return null;
+  if (brokenAttempts.has(track.id)) return null;
 
   // 1. Base64 ラスター画像 Data URL があれば最優先（SVG/HTML 等の非ラスター data: を除外）
   if (track.artworkDataUrl && typeof track.artworkDataUrl === "string" && RASTER_DATA_URL_RE.test(track.artworkDataUrl)) {
@@ -58,11 +59,6 @@ export function getArtworkUrl(track) {
   // 2. 外部 URL は HTTPS または安全なラスター画像 Data URL のみ許可
   if (track.artworkUrl && typeof track.artworkUrl === "string" && (track.artworkUrl.startsWith("https://") || RASTER_DATA_URL_RE.test(track.artworkUrl))) {
     return track.artworkUrl;
-  }
-
-  // 3. ロード失敗としてマークされている場合は null を返す（壊れた Blob による「？」表示防止）
-  if (brokenAttempts.has(track.id)) {
-    return null;
   }
 
   if (!track.artworkBlob) return null;
@@ -93,6 +89,7 @@ export function getArtworkUrl(track) {
  */
 export function getFastArtworkUrl(track) {
   if (!track || !track.id) return null;
+  if (brokenAttempts.has(track.id)) return null;
   if (
     track.artworkDataUrl &&
     typeof track.artworkDataUrl === "string" &&

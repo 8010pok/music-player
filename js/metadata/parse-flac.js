@@ -51,8 +51,9 @@ export async function parseFlac(blob) {
   }
 
   // 平均ビットレート算出 (fileSize / duration)
-  if (meta.duration > 0 && blob && blob.size > 0) {
-    const calcBr = Math.round((blob.size * 8) / meta.duration / 1000);
+  const totalSize = (blob && blob._fullFileSize) || (blob && !blob._isPartialHeader ? blob.size : 0);
+  if (meta.duration > 0 && totalSize > 0) {
+    const calcBr = Math.round((totalSize * 8) / meta.duration / 1000);
     if (meta.audioProps) {
       if (!meta.audioProps.bitrate) meta.audioProps.bitrate = calcBr;
     } else {

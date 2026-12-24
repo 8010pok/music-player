@@ -59,18 +59,20 @@ export function initMiniPlayer() {
   let swipeStartX = 0;
   let swipeStartY = 0;
   let swipeActive = false;
+  let swipePointerId = null;
   let suppressClickAfterSwipe = false;
 
-  root.addEventListener("pointerdown", (e) => {
-    if (e.target.closest && e.target.closest("button")) return;
-    swipeActive = true;
-    swipeStartX = e.clientX;
-    swipeStartY = e.clientY;
-  }, { passive: true });
-
-  root.addEventListener("pointerup", (e) => {
-    if (!swipeActive) return;
+  const endSwipe = () => {
     swipeActive = false;
+    swipePointerId = null;
+    window.removeEventListener("pointerup", onWindowPointerUp);
+    window.removeEventListener("pointercancel", onWindowPointerCancel);
+  };
+
+  const onWindowPointerUp = (e) => {
+    if (!swipeActive) return;
+    if (swipePointerId !== null && e.pointerId !== swipePointerId) return;
+    endSwipe();
     const dx = e.clientX - swipeStartX;
     const dy = e.clientY - swipeStartY;
     if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.3) {
@@ -83,9 +85,22 @@ export function initMiniPlayer() {
       setTimeout(() => { suppressClickAfterSwipe = false; }, 350);
       go("player");
     }
-  }, { passive: true });
+  };
 
-  root.addEventListener("pointercancel", () => { swipeActive = false; }, { passive: true });
+  const onWindowPointerCancel = (e) => {
+    if (swipePointerId !== null && e.pointerId !== swipePointerId) return;
+    endSwipe();
+  };
+
+  root.addEventListener("pointerdown", (e) => {
+    if (e.target.closest && e.target.closest("button")) return;
+    swipeActive = true;
+    swipePointerId = e.pointerId ?? null;
+    swipeStartX = e.clientX;
+    swipeStartY = e.clientY;
+    window.addEventListener("pointerup", onWindowPointerUp, { passive: true });
+    window.addEventListener("pointercancel", onWindowPointerCancel, { passive: true });
+  }, { passive: true });
 
   // クリックで再生画面へ（操作ボタン以外）
   root.addEventListener("click", (e) => {
@@ -186,7 +201,7 @@ export function initMiniPlayer() {
           if (st.mode === "end-of-track") {
             sleepBadge.textContent = "🌙 曲終了時";
           } else {
-            const mins = Math.max(1, Math.ceil((st.remainingMs || 0) / 60000));
+            const mins = Math.max(1, Math.ceil((st.remainingSec || 0) / 60));
             sleepBadge.textContent = `🌙 ${mins}分`;
           }
           sleepBadge.hidden = false;
@@ -209,10 +224,11 @@ export function initMiniPlayer() {
     }
   };
 
-  appState.subscribe(["currentTrack", "isPlaying", "currentTime", "duration", "loadingTrackId"], updateVisibility);
+  appState.subscribe(["currentTrack", "isPlaying", "currentTime", "duration", "loadingTrackId", "sleepTimer"], updateVisibility);
   window.addEventListener("music-player:track-updated", updateVisibility);
   window.addEventListener("music-player:library-synced", updateVisibility);
-  // ルート変更および画面復帰時にも追従
+  // ルート変更 (replaceState 含む) および画面復帰時にも追従
+  window.addEventListener("music-player:route-changed", updateVisibility);
   window.addEventListener("hashchange", updateVisibility);
   window.addEventListener("pageshow", updateVisibility);
   document.addEventListener("visibilitychange", () => {

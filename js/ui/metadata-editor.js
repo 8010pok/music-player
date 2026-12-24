@@ -159,7 +159,11 @@ function createInlineListenBar({ defaultTrack = null, queueTracks = [], onStateS
     if (!st.currentTrack) return;
     seekTo(Number(seekEl.value) || 0);
   });
-  seekEl?.addEventListener("pointerup", () => { isScrubbing = false; });
+  const endScrub = () => { isScrubbing = false; };
+  seekEl?.addEventListener("pointerup", endScrub);
+  seekEl?.addEventListener("pointercancel", endScrub);
+  seekEl?.addEventListener("touchend", endScrub, { passive: true });
+  seekEl?.addEventListener("touchcancel", endScrub, { passive: true });
 
   const unsub = appState.subscribe(["currentTrack", "isPlaying", "currentTime", "duration", "loadingTrackId"], (s) => {
     const cur = s.currentTrack;
@@ -1312,13 +1316,14 @@ export function editTrackMetadata(track, onUpdated, options = {}) {
       const dt = e.clipboardData;
       if (!dt) return;
       const hasFileImg = Array.from(dt.items || []).some((it) => it.kind === "file" && it.type.startsWith("image/"));
-      if (!hasFileImg) {
+      if (hasFileImg) {
+        e.preventDefault();
+      } else {
         const tag = document.activeElement?.tagName;
         if (tag === "INPUT" || tag === "TEXTAREA") return;
       }
       const extracted = await extractImageFromDataTransfer(dt);
       if (extracted?.blob) {
-        e.preventDefault();
         await acceptArtworkBlob(extracted.blob, "貼り付け画像");
       }
     };
@@ -1960,10 +1965,10 @@ export function editAlbumMetadata(album, onUpdated) {
         }
 
         const cur = appState.get().currentTrack;
-        if (cur && album.tracks.some((t) => t.id === cur.id)) {
+        const updatedCur = cur ? album.tracks.find((t) => t.id === cur.id) : null;
+        if (updatedCur) {
           releaseArtwork(cur.id);
-          const curPatch = trackPatchMap.get(cur.id) || {};
-          appState.set({ currentTrack: { ...cur, ...basePatch, ...curPatch } });
+          appState.set({ currentTrack: { ...cur, ...updatedCur } });
         }
 
         toast(`${album.tracks.length} 曲のアルバム情報と曲名を更新しました`, "ok");
@@ -2631,10 +2636,10 @@ export function editSelectedTracksMetadata(tracks, onUpdated) {
         }
 
         const cur = appState.get().currentTrack;
-        if (cur && tracks.some((t) => t.id === cur.id)) {
+        const updatedCur = cur ? tracks.find((t) => t.id === cur.id) : null;
+        if (updatedCur) {
           releaseArtwork(cur.id);
-          const curPatch = trackPatchMap.get(cur.id) || {};
-          appState.set({ currentTrack: { ...cur, ...basePatch, ...curPatch } });
+          appState.set({ currentTrack: { ...cur, ...updatedCur } });
         }
 
         toast(`${tracks.length} 曲のメタデータを一括更新しました`, "ok");

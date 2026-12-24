@@ -85,9 +85,10 @@ const ALLOWED_SYNC_TRACK_FIELDS = [
   "duration", "format", "extension", "bitrate", "sampleRate", "channels", "fileSize", "size",
   "originalName", "fileName", "hash", "driveFileId", "source", "memo", "loved", "playCount",
   "lastPlayedAt", "addedAt", "updatedAt", "artworkUpdatedAt", "_noEmbeddedArt", "userEdited",
-  "keyShift", "order", "manualOrder", "lyrics", "syncedLyrics", "lrc",
-  "normalizedRmsDb", "normalizedPeakDb", "normalizedGainDb", "normalizedType", "normalizedAt",
-  "youtubeId", "mimeType",
+  "keyShift", "gainDb", "order", "manualOrder", "enabled", "lyrics", "syncedLyrics", "lrc",
+  "normalized", "normalizedRmsDb", "normalizedPeakDb", "normalizedGainDb", "normalizedType",
+  "normalizedAt", "originalRmsDb", "targetRmsDb", "originalPeakDb", "hasArtwork",
+  "rating", "comments", "youtubeId", "mimeType", "mime",
 ];
 
 function sanitizeIncomingTrack(raw) {
@@ -388,26 +389,33 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
         mergedMemo = isIncomingNewer ? incoming.memo : (existing.memo || "");
       }
 
-      // loved のスマートマージ: どちらかの端末でお気に入りにされた場合は維持
-      const mergedLoved = (incoming.loved || existing.loved) ? true : (isIncomingNewer ? !!incoming.loved : !!existing.loved);
+      // loved のスマートマージ: 更新時刻が新しい方を優先（別端末での解除も反映）
+      const mergedLoved = isIncomingNewer
+        ? (incoming.loved !== undefined ? !!incoming.loved : !!existing.loved)
+        : (existing.loved !== undefined ? !!existing.loved : !!incoming.loved);
 
-      // 既存曲がある場合: メタデータを安全にマージ
+      const pickStr = (incVal, extVal) => (isIncomingNewer ? (incVal || extVal) : (extVal || incVal));
+      const pickDef = (incVal, extVal) => (isIncomingNewer ? (incVal !== undefined ? incVal : extVal) : (extVal !== undefined ? extVal : incVal));
+
+      // 既存曲がある場合: メタデータを安全にマージ（新しい更新時刻を優先し、ローカル新規編集の先祖返りを防止）
       // 既存の音源 Blob や artworkBlob は絶対に破壊しない！
       const merged = {
         ...existing,
-        title: incoming.title || existing.title,
-        artist: incoming.artist || existing.artist,
-        album: incoming.album || existing.album,
-        albumArtist: incoming.albumArtist !== undefined ? incoming.albumArtist : existing.albumArtist,
+        title: pickStr(incoming.title, existing.title),
+        artist: pickStr(incoming.artist, existing.artist),
+        album: pickStr(incoming.album, existing.album),
+        albumArtist: pickDef(incoming.albumArtist, existing.albumArtist),
         memo: mergedMemo,
-        trackNo: incoming.trackNo || existing.trackNo,
-        discNo: incoming.discNo || existing.discNo,
-        year: incoming.year || existing.year,
-        genre: incoming.genre || existing.genre,
-        userEdited: incoming.userEdited !== undefined ? incoming.userEdited : existing.userEdited,
+        trackNo: pickStr(incoming.trackNo, existing.trackNo),
+        discNo: pickStr(incoming.discNo, existing.discNo),
+        year: pickStr(incoming.year, existing.year),
+        genre: pickStr(incoming.genre, existing.genre),
+        userEdited: pickDef(incoming.userEdited, existing.userEdited),
         loved: mergedLoved,
-        order: typeof incoming.order === "number" ? incoming.order : existing.order,
-        enabled: incoming.enabled !== undefined ? incoming.enabled : (existing.enabled !== undefined ? existing.enabled : true),
+        order: isIncomingNewer
+          ? (typeof incoming.order === "number" ? incoming.order : existing.order)
+          : (typeof existing.order === "number" ? existing.order : incoming.order),
+        enabled: pickDef(incoming.enabled, existing.enabled !== undefined ? existing.enabled : true),
         playCount: Math.max(existing.playCount || 0, incoming.playCount || 0),
         lastPlayedAt: Math.max(existing.lastPlayedAt || 0, incoming.lastPlayedAt || 0),
         updatedAt: Math.max(existing.updatedAt || existing.addedAt || 0, incoming.updatedAt || incoming.addedAt || 0),
@@ -428,19 +436,21 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
           merged.gainDb = incoming.gainDb;
         }
       }
-      if (incoming.hasArtwork !== undefined) merged.hasArtwork = incoming.hasArtwork;
+      if (incoming.hasArtwork !== undefined && (isIncomingNewer || existing.hasArtwork === undefined)) {
+        merged.hasArtwork = incoming.hasArtwork;
+      }
 
       // 歌詞も同期
       if (incoming.lyrics && (!existing.lyrics || isIncomingNewer)) {
         merged.lyrics = incoming.lyrics;
       }
 
-      // 音量ノーマライズ詳細情報の同期
-      if (incoming.normalized !== undefined) merged.normalized = incoming.normalized;
-      if (incoming.normalizedGainDb !== undefined) merged.normalizedGainDb = incoming.normalizedGainDb;
-      if (incoming.originalRmsDb !== undefined) merged.originalRmsDb = incoming.originalRmsDb;
-      if (incoming.targetRmsDb !== undefined) merged.targetRmsDb = incoming.targetRmsDb;
-      if (incoming.originalPeakDb !== undefined) merged.originalPeakDb = incoming.originalPeakDb;
+      // 音量ノーマライズ詳細情報の同期（新しい更新または未設定側のみ反映）
+      if (incoming.normalized !== undefined && (isIncomingNewer || existing.normalized === undefined)) merged.normalized = incoming.normalized;
+      if (incoming.normalizedGainDb !== undefined && (isIncomingNewer || existing.normalizedGainDb === undefined)) merged.normalizedGainDb = incoming.normalizedGainDb;
+      if (incoming.originalRmsDb !== undefined && (isIncomingNewer || existing.originalRmsDb === undefined)) merged.originalRmsDb = incoming.originalRmsDb;
+      if (incoming.targetRmsDb !== undefined && (isIncomingNewer || existing.targetRmsDb === undefined)) merged.targetRmsDb = incoming.targetRmsDb;
+      if (incoming.originalPeakDb !== undefined && (isIncomingNewer || existing.originalPeakDb === undefined)) merged.originalPeakDb = incoming.originalPeakDb;
 
       // 評価・コメント・更新時刻
       if (incoming.rating !== undefined) {
@@ -655,6 +665,7 @@ export async function getDriveSyncFileInfo() {
     }
   } catch (e) {
     console.warn("[sync-service] Drive同期ファイル情報取得失敗:", e);
+    return { exists: false, error: e };
   }
 
   return { exists: false };
@@ -848,18 +859,16 @@ export function scheduleDebouncedAutoUpload(delayMs = DEBOUNCE_DELAY_MS) {
  * @returns {Promise<{ action: "full-sync" | "downloaded" | "uploaded" | "synced" | "none", updatedCount?: number, addedCount?: number, playlistsCount?: number, deletedCount?: number, conflictsCount?: number, message: string }>}
  */
 export function syncLibraryWithDrive({ force = false, silent = false } = {}) {
-  // 既に同期処理が進行中の場合は、その完了を待ってから直列実行する（直列化排他制御）
-  if (_activeSyncPromise) {
-    return _activeSyncPromise.then(() => {
-      return executeSync({ force, silent });
-    });
-  }
-
-  _activeSyncPromise = executeSync({ force, silent }).finally(() => {
-    _activeSyncPromise = null;
+  // 既に同期処理が進行中の場合は、末尾の Promise に直列連結して排他制御する
+  const prev = _activeSyncPromise || Promise.resolve();
+  const next = prev.catch(() => {}).then(() => executeSync({ force, silent }));
+  const tracked = next.finally(() => {
+    if (_activeSyncPromise === tracked) {
+      _activeSyncPromise = null;
+    }
   });
-
-  return _activeSyncPromise;
+  _activeSyncPromise = tracked;
+  return next;
 }
 
 async function executeSync({ force = false, silent = false } = {}) {
@@ -888,6 +897,14 @@ async function executeSync({ force = false, silent = false } = {}) {
   }
 
   const driveFile = await getDriveSyncFileInfo();
+
+  // 一時的な通信エラー・401 等で同期ファイル検索に失敗した場合は、初回アップロードでクラウドを上書きしない
+  if (driveFile.error) {
+    if (silent) {
+      return { action: "none", message: "Google Drive の同期ファイル確認に失敗したためスキップしました" };
+    }
+    throw driveFile.error;
+  }
 
   // ケース 1: Drive 上にまだ同期ファイルがない場合 → ローカルデータを初回アップロード
   if (!driveFile.exists) {

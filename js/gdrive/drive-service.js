@@ -542,7 +542,8 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
     if (document.visibilityState !== "visible") return;
     try {
       const pub = getPublic();
-      if (!pub || !pub.gdriveClientId || !pub.gdriveTokenExpiry) return;
+      if (!pub || !pub.gdriveTokenExpiry) return;
+      if (!pub.gdriveClientId && !_serverOAuthStatus?.hasRefreshToken) return;
       if (!pub.gdriveUserEmail && !pub.gdriveUserDisplayName) return;
       const remainingMs = pub.gdriveTokenExpiry - Date.now();
       if (remainingMs < 10 * 60 * 1000) {
@@ -749,26 +750,45 @@ export async function testConnection(token) {
  * GIS スクリプトを確実にロードする
  * @returns {Promise<void>}
  */
+let _gisLoadPromise = null;
+
 export function ensureGisScript() {
   if (typeof window === "undefined") return Promise.reject(new Error("ブラウザ環境ではありません"));
   if (window.google && window.google.accounts && window.google.accounts.oauth2) {
     return Promise.resolve();
   }
-  return new Promise((res, rej) => {
+  if (_gisLoadPromise) return _gisLoadPromise;
+  _gisLoadPromise = new Promise((res, rej) => {
     const existing = document.querySelector('script[src="https://accounts.google.com/gsi/client"]');
     if (existing) {
-      existing.addEventListener("load", () => res());
-      existing.addEventListener("error", () => rej(new Error("GIS スクリプトの読み込みに失敗しました")));
-      return;
+      // 前回読み込みに失敗して残留したタグがある場合は除去して作り直す
+      if (existing.dataset.gisFailed === "1") {
+        try { existing.remove(); } catch {}
+      } else {
+        existing.addEventListener("load", () => res(), { once: true });
+        existing.addEventListener("error", () => {
+          existing.dataset.gisFailed = "1";
+          try { existing.remove(); } catch {}
+          _gisLoadPromise = null;
+          rej(new Error("GIS スクリプトの読み込みに失敗しました"));
+        }, { once: true });
+        return;
+      }
     }
     const s = document.createElement("script");
     s.src = "https://accounts.google.com/gsi/client";
     s.async = true;
     s.defer = true;
     s.onload = () => res();
-    s.onerror = () => rej(new Error("GIS スクリプトの読み込みに失敗しました"));
+    s.onerror = () => {
+      s.dataset.gisFailed = "1";
+      try { s.remove(); } catch {}
+      _gisLoadPromise = null;
+      rej(new Error("GIS スクリプトの読み込みに失敗しました"));
+    };
     document.head.appendChild(s);
   });
+  return _gisLoadPromise;
 }
 
 /**
@@ -1464,16 +1484,15 @@ export async function fetchDriveAudioBlob(fileId, { onProgress, maxRetries = 3, 
         if (res.status === 401) {
           _cachedToken = null;
           setLocalStorageToken(null, 0);
-          const pub = getPublic();
-          if (pub.gdriveClientId && attempt < maxRetries) {
+          if (attempt < maxRetries) {
             try {
-              const newToken = await silentRefreshGisToken(pub.gdriveClientId);
+              const newToken = await getDriveToken({ forceRefresh: true });
               if (newToken) {
                 _cachedToken = newToken;
                 continue;
               }
             } catch (refErr) {
-              console.warn("[drive-service] fetch 401後のサイレントリフレッシュ失敗:", refErr);
+              console.warn("[drive-service] fetch 401後のトークンリフレッシュ失敗:", refErr);
             }
           }
           throw new Error("Google Drive の認証期限が切れました (401)。再接続してください。");
@@ -1849,8 +1868,7 @@ export async function ensureDriveStreamSession(tokenOverride = null, { force = f
 
   const configuredTimeoutMs = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : 3500;
   const sessionReadyBefore = isDriveStreamSessionReady(token);
-
-  _driveSessionPromise = (async () => {
+  const myPromise = (async () => {
     const startedAt = Date.now();
     let completedAt = startedAt;
     let timedOut = false;
@@ -1892,11 +1910,11 @@ export async function ensureDriveStreamSession(tokenOverride = null, { force = f
       responseOk = Boolean(res.ok);
       responseCode = res.status;
 
-      if (responseOk) {
+      if (responseOk && _driveSessionPromise === myPromise) {
         _driveSessionToken = token;
         _driveSessionCreatedAt = Date.now();
         _driveSessionExpiry = Date.now() + remainingSec * 1000;
-      } else {
+      } else if (!responseOk) {
         if (responseCode >= 400 && responseCode < 500) {
           fetchErrorCategory = "http_client_error";
         } else if (responseCode >= 500) {
@@ -1943,7 +1961,9 @@ export async function ensureDriveStreamSession(tokenOverride = null, { force = f
       console.warn("[drive-service] drive-session 接続失敗:", err);
       return false;
     } finally {
-      _driveSessionPromise = null;
+      if (_driveSessionPromise === myPromise) {
+        _driveSessionPromise = null;
+      }
       const sessionReadyAfter = isDriveStreamSessionReady(token);
       const sessionTokenMatched = Boolean(_driveSessionToken && _driveSessionToken === token);
       const sessionExpiryRemainingMs = Math.max(0, _driveSessionExpiry - Date.now());
@@ -1973,8 +1993,9 @@ export async function ensureDriveStreamSession(tokenOverride = null, { force = f
       }
     }
   })();
+  _driveSessionPromise = myPromise;
 
-  return _driveSessionPromise;
+  return myPromise;
 }
 
 /**
@@ -4189,8 +4210,8 @@ export async function uploadFileToDrive(arg1, arg2 = null, arg3 = null) {
  * @returns {Promise<{ id: string, name: string, modifiedTime?: string, size?: number }|null>}
  */
 export async function findDriveFileByName(fileName, folderId = null) {
-  const token = await getDriveToken();
-  if (!token) return null;
+  let token = await getDriveToken();
+  if (!token) throw new Error("Google Drive に接続されていません");
 
   let q = `trashed = false and name = '${escapeDriveQueryLiteral(fileName)}'`;
   if (folderId) {
@@ -4199,11 +4220,26 @@ export async function findDriveFileByName(fileName, folderId = null) {
   }
 
   const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=1&fields=files(id,name,mimeType,size,modifiedTime)&orderBy=modifiedTime desc`;
-  const res = await fetch(url, {
+  let res = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   });
 
-  if (!res.ok) return null;
+  if (res.status === 401) {
+    _cachedToken = null;
+    setLocalStorageToken(null, 0);
+    const refreshed = await getDriveToken({ forceRefresh: true }).catch(() => null);
+    if (refreshed) {
+      token = refreshed;
+      res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    }
+  }
+
+  if (!res.ok) {
+    const errMsg = await parseGoogleApiError(res, `Google Drive ファイル検索に失敗しました (${res.status})`);
+    throw new Error(errMsg);
+  }
   const data = await res.json();
   return data.files && data.files.length > 0 ? data.files[0] : null;
 }
@@ -4238,7 +4274,7 @@ export async function fetchDriveTextFile(fileId) {
  * @returns {Promise<{ id: string, name: string, modifiedTime: string }>}
  */
 export async function saveOrUpdateDriveSyncFile(fileName, textContent, folderName = "MUSIC-PLAYER") {
-  const token = await getDriveToken();
+  let token = await getDriveToken();
   if (!token) throw new Error("Google Drive に接続されていません。設定画面から再接続してください。");
 
   let targetFolderId = null;
@@ -4256,38 +4292,59 @@ export async function saveOrUpdateDriveSyncFile(fileName, textContent, folderNam
     }
   } catch (findErr) {
     console.warn("[gdrive] 既存ファイル検索失敗:", findErr);
+    throw findErr;
   }
 
   const blob = new Blob([textContent], { type: "application/json; charset=utf-8" });
 
   if (existing && existing.id) {
-    try {
-      // 既存ファイルを PATCH で上書き更新
-      const uploadUrl = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existing.id)}?uploadType=media`;
-      const res = await fetch(uploadUrl, {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json; charset=utf-8",
-        },
-        body: blob,
-      });
+    // 既存ファイルを PATCH で上書き更新（fields 指定で正確な modifiedTime を取得）
+    const uploadUrl = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existing.id)}?uploadType=media&fields=id,name,modifiedTime`;
+    let res = await fetch(uploadUrl, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json; charset=utf-8",
+      },
+      body: blob,
+    });
 
-      if (res.ok) {
-        const updated = await res.json();
-        return {
-          id: existing.id,
-          name: fileName,
-          modifiedTime: updated.modifiedTime || new Date().toISOString(),
-        };
+    if (res.status === 401) {
+      _cachedToken = null;
+      setLocalStorageToken(null, 0);
+      const refreshed = await getDriveToken({ forceRefresh: true }).catch(() => null);
+      if (refreshed) {
+        token = refreshed;
+        res = await fetch(uploadUrl, {
+          method: "PATCH",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json; charset=utf-8",
+          },
+          body: blob,
+        });
       }
-      console.warn(`[gdrive] 既存同期ファイル PATCH 失敗 (HTTP ${res.status})。他端末作成ファイルまたは権限の制約のため新規作成へ自己修復フォールバックします。`);
-    } catch (patchErr) {
-      console.warn("[gdrive] 同期ファイル PATCH 通信エラー。新規作成へフォールバックします:", patchErr);
     }
+
+    if (res.ok) {
+      const updated = await res.json();
+      return {
+        id: existing.id,
+        name: fileName,
+        modifiedTime: updated.modifiedTime || new Date().toISOString(),
+      };
+    }
+
+    // 403 / 404（他端末作成ファイルの権限不足や削除済み）のみ新規作成へフォールバック。
+    // 一時的な 401 / 429 / 5xx では重複ファイルを作らず例外にする。
+    if (res.status !== 403 && res.status !== 404) {
+      const errMsg = await parseGoogleApiError(res, `同期ファイルの更新に失敗しました (${res.status})`);
+      throw new Error(errMsg);
+    }
+    console.warn(`[gdrive] 既存同期ファイル PATCH 失敗 (HTTP ${res.status})。他端末作成ファイルまたは削除済みのため新規作成へ自己修復フォールバックします。`);
   }
 
-  // PATCH 失敗、または既存ファイルがない場合は新規作成
+  // 既存ファイルがない場合、または 403/404 時は新規作成
   const uploaded = await uploadFileToDrive({
     name: fileName,
     blob,
@@ -4299,7 +4356,7 @@ export async function saveOrUpdateDriveSyncFile(fileName, textContent, folderNam
   return {
     id: uploaded.id,
     name: fileName,
-    modifiedTime: new Date().toISOString(),
+    modifiedTime: uploaded.modifiedTime || new Date().toISOString(),
   };
 }
 

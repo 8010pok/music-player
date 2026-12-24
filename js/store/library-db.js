@@ -126,7 +126,7 @@ export function notifyLibraryMutated(mutationType, details) {
 
 function openDb() {
   if (_dbPromise) return _dbPromise;
-  _dbPromise = new Promise((resolve, reject) => {
+  const openPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (e) => {
       const db = e.target.result;
@@ -159,15 +159,16 @@ function openDb() {
       //   同一性ガード(_db)で、後発 open が登録した新しい _dbPromise を誤って消さない。
       db.onclose = () => { if (_dbPromise && _dbPromise._db === db) _dbPromise = null; };
       db.onversionchange = () => { try { db.close(); } catch {} if (_dbPromise && _dbPromise._db === db) _dbPromise = null; };
-      _dbPromise._db = db;
+      openPromise._db = db;
       resolve(db);
     };
     // ★ open 失敗時はキャッシュした reject 済み Promise を破棄する。これをしないと
     //   以後の openDb() がずっと同じ reject を返し、ライブラリ操作(getBlob 等)が
     //   恒久的に壊れて復帰不能になる。失敗時のみの追加で成功経路は不変。
-    req.onerror = () => { _dbPromise = null; reject(req.error); };
+    req.onerror = () => { if (_dbPromise === openPromise) _dbPromise = null; reject(req.error); };
   });
-  return _dbPromise;
+  _dbPromise = openPromise;
+  return openPromise;
 }
 
 /**

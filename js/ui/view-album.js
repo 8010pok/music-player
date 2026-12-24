@@ -84,6 +84,7 @@ export async function mount(root, options = {}) {
     }, 140);
   }
 
+  let alive = true;
   refs.backBtn.addEventListener("click", () => {
     back("library", { tab: "albums" });
   });
@@ -91,16 +92,18 @@ export async function mount(root, options = {}) {
   refs.playShuffleBtn.addEventListener("click", () => playAlbum(true));
   const openAlbumEditor = () => {
     editAlbumMetadata(album, async (updatedAlb) => {
+      if (!alive) return;
       if (!updatedAlb) {
         back("library", { tab: "albums" });
         return;
       }
-      // アルバム名やアルバムアーティストが変更された場合、新しいアルバムキーを計算して URL を更新してから再マウント
+      // アルバム名やアルバムアーティストが変更された場合、router 経由で replace 遷移して履歴スタックを同期
       if (updatedAlb.tracks && updatedAlb.tracks.length > 0) {
         const newKey = getAlbumKey(updatedAlb.tracks[0]);
         const curKey = parseQuery().key;
         if (newKey && newKey !== curKey) {
-          history.replaceState(null, "", `#/album?key=${encodeURIComponent(newKey)}`);
+          go("album", { key: newKey }, { replace: true });
+          return;
         }
       }
       await mount(root);
@@ -276,7 +279,7 @@ export async function mount(root, options = {}) {
       }
       await Promise.all(Array.from({ length: Math.min(CONCURRENCY, uncached.length) }, () => worker()));
       toast(`${success} / ${total} 曲のオフライン保存が完了しました`, "ok");
-      mount(root);
+      if (alive) mount(root);
     });
   }
   refs.list.addEventListener("click", (e) => onListClick(e, root));
@@ -294,6 +297,7 @@ export async function mount(root, options = {}) {
   updatePlayingHighlight(refs);
 
   return () => {
+    alive = false;
     if (unsubState) unsubState();
     unsubState = null;
   };
@@ -324,8 +328,7 @@ async function reloadAlbumAfterTrackEdit(root, updatedTrack) {
     if (updatedTrack) {
       const newKey = getAlbumKey(updatedTrack);
       if (newKey && latestAlbums.some((a) => a.key === newKey)) {
-        history.replaceState(null, "", `#/album?key=${encodeURIComponent(newKey)}`);
-        await mount(root);
+        go("album", { key: newKey }, { replace: true });
         return;
       }
     }

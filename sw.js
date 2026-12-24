@@ -7,7 +7,7 @@
  * バージョンを上げると古いキャッシュは破棄される。
  */
 
-const CACHE_VERSION = "v1.17.6";
+const CACHE_VERSION = "v1.17.7";
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const API_CACHE = `api-${CACHE_VERSION}`;
 const IMG_CACHE = `img-${CACHE_VERSION}`;
@@ -259,6 +259,10 @@ async function networkFirst(req, cacheName, maxEntries) {
   } catch (err) {
     const cached = await cache.match(req);
     if (cached) return cached;
+    if (req.mode === "navigate" || req.destination === "document") {
+      const fallback = await cache.match("./index.html");
+      if (fallback) return fallback;
+    }
     throw err;
   }
 }

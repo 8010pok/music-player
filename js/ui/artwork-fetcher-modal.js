@@ -443,14 +443,15 @@ export async function openArtworkFetcherModal({ tracks = [], albumName = "", art
     const dt = e.clipboardData;
     if (!dt) return;
     const hasFileImg = Array.from(dt.items || []).some((it) => it.kind === "file" && it.type.startsWith("image/"));
-    if (!hasFileImg) {
+    if (hasFileImg) {
+      e.preventDefault();
+    } else {
       // テキスト入力欄にフォーカス中なら、テキストペーストをそのまま通す
       const activeTag = document.activeElement?.tagName;
       if (activeTag === "INPUT" || activeTag === "TEXTAREA") return;
     }
     const extracted = await extractImageFromDataTransfer(dt);
     if (extracted && extracted.blob) {
-      e.preventDefault();
       const ok = await acceptLocalImageBlob(extracted.blob, "貼り付け画像");
       if (ok) toast("画像を貼り付けました", "ok");
     }

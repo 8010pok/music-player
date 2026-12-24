@@ -84,9 +84,13 @@ const ALLOWED_EXT_MIME = {
   flac: "audio/flac",
   mp3: "audio/mpeg",
   m4a: "audio/mp4",
+  mp4: "audio/mp4",
   aac: "audio/mp4",
   wav: "audio/wav",
   ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/opus",
+  webm: "audio/webm",
 };
 
 function resolveMimeType(upstreamContentType, extHint) {
@@ -239,6 +243,13 @@ export default async function handler(req) {
     const MAX_REDIRECTS = 3;
     const visitedUrls = new Set([driveUrl]);
     let remoteRes = null;
+    let activeAbortCleanup = null;
+    const detachClientAbort = () => {
+      if (activeAbortCleanup) {
+        try { activeAbortCleanup(); } catch {}
+        activeAbortCleanup = null;
+      }
+    };
 
     while (redirectCount <= MAX_REDIRECTS) {
       // 接続タイムアウト (10秒) を設定し、無応答ハングによる長時間ブロックを防止
@@ -252,6 +263,9 @@ export default async function handler(req) {
           return new Response(null, { status: 499 });
         }
         req.signal.addEventListener("abort", onClientAbort, { once: true });
+        activeAbortCleanup = () => {
+          try { req.signal.removeEventListener("abort", onClientAbort); } catch {}
+        };
       }
       fetchTimer = setTimeout(() => {
         try { fetchController.abort(); } catch {}
@@ -264,15 +278,17 @@ export default async function handler(req) {
           redirect: "manual",
           signal: fetchController.signal,
         });
+      } catch (fetchErr) {
+        detachClientAbort();
+        throw fetchErr;
       } finally {
         if (fetchTimer) clearTimeout(fetchTimer);
-        if (req.signal) {
-          try { req.signal.removeEventListener("abort", onClientAbort); } catch {}
-        }
       }
 
       // リダイレクト (301, 302, 303, 307, 308) の場合、Vercel 内部で安全に追従
       if ([301, 302, 303, 307, 308].includes(remoteRes.status)) {
+        detachClientAbort();
+        try { remoteRes.body?.cancel?.().catch(() => {}); } catch {}
         if (redirectCount >= MAX_REDIRECTS) {
           return new Response(JSON.stringify({ error: "Too many upstream redirects", code: "TOO_MANY_REDIRECTS" }), {
             status: 502,
@@ -356,6 +372,7 @@ export default async function handler(req) {
 
     // 6. Google Drive エラーハンドリング
     if (!remoteRes.ok) {
+      detachClientAbort();
       const errStatus = remoteRes.status;
       if (errStatus === 401) {
         return new Response(JSON.stringify({ error: "Google Drive token expired", code: "DRIVE_TOKEN_EXPIRED" }), {
@@ -414,6 +431,7 @@ export default async function handler(req) {
 
     // HEAD リクエストの場合はボディなしでヘッダーのみ返却
     if (req.method === "HEAD") {
+      detachClientAbort();
       return new Response(null, {
         status: remoteRes.status,
         headers: responseHeaders,

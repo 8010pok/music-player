@@ -523,8 +523,9 @@ export async function mount(root) {
   let updateSleepTimerBadge = () => {};
   let renderQueueList = () => {};
 
+  currentAmbientUrl = null;
   const unsub = appState.subscribe(
-    ["currentTrack", "isPlaying", "loadingTrackId", "playbackStatus", "duration", "currentTime", "scrobbleProgress", "scrobbleResult", "scrobbleReason", "scrobbleRejectedTrack", "shuffleMode", "repeatMode", "authState", "sleepTimer", "queue", "queueIndex"],
+    ["currentTrack", "currentKeyShift", "isPlaying", "loadingTrackId", "playbackStatus", "duration", "currentTime", "scrobbleProgress", "scrobbleResult", "scrobbleReason", "scrobbleRejectedTrack", "shuffleMode", "repeatMode", "authState", "sleepTimer", "queue", "queueIndex"],
     (s) => {
       updateUI(refs, s);
       updateSleepTimerBadge(s.sleepTimer);
@@ -1538,11 +1539,12 @@ export async function mount(root) {
     });
   }
   // キューが開いている時、外側タップで自動折りたたみ
-  root.addEventListener("click", (e) => {
+  const onRootClick = (e) => {
     if (!queueOpen) return;
     if (e.target.closest("#player-queue-drawer") || e.target.closest("#btn-queue-toggle")) return;
     setQueueDrawerVisible(false);
-  });
+  };
+  root.addEventListener("click", onRootClick);
   if (refs.queueList) {
     refs.queueList.addEventListener("pointerdown", (e) => {
       const item = e.target.closest(".player-queue-item");
@@ -1657,6 +1659,7 @@ export async function mount(root) {
     // 歌詞の rAF と visibilitychange 購読を確実に解除(detached DOM を掴み続けない)
     stopLyricsTick();
     document.removeEventListener("visibilitychange", onLyricsVisibility);
+    root.removeEventListener("click", onRootClick);
   };
 }
 
@@ -2559,38 +2562,32 @@ export function openPlayerSoundModal(targetTrack) {
     }
   };
 
+  const applyModalKeyShift = (nextShift) => {
+    currentShift = nextShift;
+    currentTrack.keyShift = currentShift;
+    const cur = appState.get().currentTrack;
+    if (cur && cur.id === currentTrack.id) {
+      setKeyShift(currentShift);
+      appState.set({ currentTrack: { ...cur, keyShift: currentShift } });
+    }
+    updateTrack(currentTrack.id, { keyShift: currentShift }).catch(() => {});
+    renderContent();
+  };
+
   body.querySelector("#btn-sound-modal-key-down")?.addEventListener("click", () => {
     if (currentShift > -12) {
-      currentShift--;
-      setKeyShift(currentShift);
-      currentTrack.keyShift = currentShift;
-      const cur = appState.get().currentTrack;
-      if (cur && cur.id === currentTrack.id) cur.keyShift = currentShift;
-      updateTrack(currentTrack.id, { keyShift: currentShift }).catch(() => {});
-      renderContent();
+      applyModalKeyShift(currentShift - 1);
     }
   });
 
   body.querySelector("#btn-sound-modal-key-up")?.addEventListener("click", () => {
     if (currentShift < 12) {
-      currentShift++;
-      setKeyShift(currentShift);
-      currentTrack.keyShift = currentShift;
-      const cur = appState.get().currentTrack;
-      if (cur && cur.id === currentTrack.id) cur.keyShift = currentShift;
-      updateTrack(currentTrack.id, { keyShift: currentShift }).catch(() => {});
-      renderContent();
+      applyModalKeyShift(currentShift + 1);
     }
   });
 
   keyResetBtn?.addEventListener("click", () => {
-    currentShift = 0;
-    setKeyShift(0);
-    currentTrack.keyShift = 0;
-    const cur = appState.get().currentTrack;
-    if (cur && cur.id === currentTrack.id) cur.keyShift = 0;
-    updateTrack(currentTrack.id, { keyShift: 0 }).catch(() => {});
-    renderContent();
+    applyModalKeyShift(0);
     toast("原曲キーに戻しました", "ok");
   });
 

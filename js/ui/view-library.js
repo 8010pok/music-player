@@ -1699,6 +1699,10 @@ async function deleteTrackWithConfirm(t, refs) {
   releaseArtwork(id);
   recordLibraryModified();
   tracksCache = tracksCache.filter((x) => x.id !== id);
+  cachedAlbumsGroup = null;
+  cachedArtistsGroup = null;
+  dirtyTabs.albums = true;
+  dirtyTabs.artists = true;
   renderList(refs);
   if (typeof window !== "undefined") {
     window.scrollTo({ top: savedScrollY, behavior: "instant" });
@@ -1749,12 +1753,17 @@ async function bulkDeleteSelectedTracks(refs) {
   recordLibraryModified();
   const selectedSet = new Set(selectedIds);
   tracksCache = tracksCache.filter((t) => !selectedSet.has(t.id));
+  cachedAlbumsGroup = null;
+  cachedArtistsGroup = null;
+  dirtyTabs.albums = true;
+  dirtyTabs.artists = true;
 
-  // 現在の再生キューからも削除対象を除去
+  // 現在の再生キューからも削除対象を除去（queue は ID 文字列配列）
   try {
     const { queue } = appState.get();
-    if (Array.isArray(queue) && queue.some((t) => selectedSet.has(t.id))) {
-      appState.set({ queue: queue.filter((t) => !selectedSet.has(t.id)) });
+    const getQueueId = (item) => (typeof item === "string" ? item : item?.id);
+    if (Array.isArray(queue) && queue.some((item) => selectedSet.has(getQueueId(item)))) {
+      appState.set({ queue: queue.filter((item) => !selectedSet.has(getQueueId(item))) });
     }
   } catch (_) {}
 
@@ -2520,17 +2529,19 @@ async function hashFile(file) {
 async function refreshStorage(refs) {
   const est = await getStorageEstimate();
   if (!est) return;
+  if (activeRefs !== refs) return;
   const used = formatBytes(est.usage || 0);
   const quota = formatBytes(est.quota || 0);
   // ストレージ情報は storageInfo に保持し、libStats は常に
   // 「表示曲数 / 全曲数 + ストレージ」の統一フォーマットにする。
-  // (renderList と refreshStorage が同じ要素を別フォーマットで上書きし、
-  //  検索中の絞り込み件数が消える問題を防ぐ)
   storageInfo = ` / ストレージ ${used} / ${quota}`;
-  // 表示は renderList に一任する(現在のフィルタで visibleTracks を再計算して
-  // 「表示曲数 / 全曲数 + storageInfo」を書く)。直接 visibleTracks.length を読むと
-  // renderList を経ずに呼ばれた場合に古い件数を表示する暗黙依存になるため避ける。
-  renderList(refs);
+  // トラックタブ表示中のみ renderList を実行（アーティスト/アルバムタブ表示中に
+  // 非表示トラックリストを全件同期描画してページ遷移が重くなるのを防ぐ）
+  if (activeTab === "tracks") {
+    renderList(refs);
+  } else {
+    dirtyTabs.tracks = true;
+  }
 }
 
 /* ============ メタデータ再スキャン ============ */
@@ -2658,7 +2669,7 @@ function formatBytes(n) {
 /* ============ 端末間同期モーダル ============ */
 
 async function openSyncModal(refs) {
-  const driveOk = isDriveConnected();
+  const driveOk = await isDriveConnected();
 
   const wrap = document.createElement("div");
   wrap.className = "sync-quick-modal";
@@ -2735,8 +2746,7 @@ async function openSyncModal(refs) {
           statusEl.innerHTML = `☁️ クラウド上の同期データ: <strong>${escapeHtml(dt)}</strong> (${info.tracksCount || 0} 曲)`;
         }
         setTimeout(() => {
-          const closeBtn = document.querySelector("#modal-root .modal-actions .btn");
-          if (closeBtn) closeBtn.click();
+          closeActiveModalSync();
         }, 1200);
       } catch (err) {
         toast(`同期エラー: ${err.message}`, "err");

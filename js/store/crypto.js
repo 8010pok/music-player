@@ -49,40 +49,50 @@ function openKeystoreDb() {
   });
 }
 
+let _deviceKeyPromise = null;
+
 async function getOrCreateNonExtractableKey() {
   if (_cachedDeviceKey) return _cachedDeviceKey;
   if (typeof indexedDB === "undefined" || !crypto?.subtle) return null;
-  try {
-    const db = await openKeystoreDb();
-    const existing = await new Promise((resolve, reject) => {
-      const tx = db.transaction(KEYSTORE_STORE, "readonly");
-      const req = tx.objectStore(KEYSTORE_STORE).get(KEYSTORE_ID);
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => reject(req.error);
-    });
-    if (existing) {
-      db.close();
-      _cachedDeviceKey = existing;
-      return existing;
+  if (_deviceKeyPromise) return _deviceKeyPromise;
+  _deviceKeyPromise = (async () => {
+    let db = null;
+    try {
+      db = await openKeystoreDb();
+      const existing = await new Promise((resolve, reject) => {
+        const tx = db.transaction(KEYSTORE_STORE, "readonly");
+        const req = tx.objectStore(KEYSTORE_STORE).get(KEYSTORE_ID);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+      if (existing) {
+        _cachedDeviceKey = existing;
+        return existing;
+      }
+      const key = await crypto.subtle.generateKey(
+        { name: "AES-GCM", length: KEY_LEN },
+        false, // non-extractable: 鍵バイト列を JS から取り出せない
+        ["encrypt", "decrypt"]
+      );
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(KEYSTORE_STORE, "readwrite");
+        tx.objectStore(KEYSTORE_STORE).put(key, KEYSTORE_ID);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error("Keystore write aborted"));
+      });
+      _cachedDeviceKey = key;
+      return key;
+    } catch {
+      return null;
+    } finally {
+      if (db) {
+        try { db.close(); } catch {}
+      }
+      _deviceKeyPromise = null;
     }
-    const key = await crypto.subtle.generateKey(
-      { name: "AES-GCM", length: KEY_LEN },
-      false, // non-extractable: 鍵バイト列を JS から取り出せない
-      ["encrypt", "decrypt"]
-    );
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(KEYSTORE_STORE, "readwrite");
-      tx.objectStore(KEYSTORE_STORE).put(key, KEYSTORE_ID);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error || new Error("Keystore write aborted"));
-    });
-    db.close();
-    _cachedDeviceKey = key;
-    return key;
-  } catch {
-    return null;
-  }
+  })();
+  return _deviceKeyPromise;
 }
 
 /**

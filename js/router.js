@@ -660,6 +660,9 @@ function updateNavActive(name) {
   if (_lastNavRoute !== name) {
     _lastNavRoute = name;
     document.body.dataset.route = name;
+    try {
+      window.dispatchEvent(new CustomEvent("music-player:route-changed", { detail: { route: name } }));
+    } catch {}
   }
 }
 
