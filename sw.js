@@ -7,7 +7,7 @@
  * バージョンを上げると古いキャッシュは破棄される。
  */
 
-const CACHE_VERSION = "v1.17.7";
+const CACHE_VERSION = "v1.17.8";
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const API_CACHE = `api-${CACHE_VERSION}`;
 const IMG_CACHE = `img-${CACHE_VERSION}`;
@@ -37,6 +37,7 @@ const PRECACHE_URLS = [
   "./js/audio/normalize-service.js",
   "./js/audio/video-audio-extractor.js",
   "./js/youtube/youtube-service.js",
+  "./js/bilibili/bilibili-service.js",
   "./js/player/audio-engine.js",
   "./js/player/visualizer.js",
   "./js/player/eq.js",
@@ -88,6 +89,7 @@ const PRECACHE_URLS = [
   "./js/ui/view-settings.js",
   "./js/ui/mini-player.js",
   "./js/ui/youtube-modal.js",
+  "./js/ui/bilibili-modal.js",
   "./js/ui/video-extract-modal.js",
   "./icons/icon-192.png",
   "./icons/icon-512.png",

@@ -30,6 +30,7 @@ import { toast, confirm, promptForm, escapeHtml, escapeAttr } from "./components
 import { releaseAllArtwork } from "./artwork-cache.js";
 import { isDriveConnected, disconnectDrive, openDriveImportModal, getDriveStreamSessionStatus, switchDriveAccount, getDriveToken, testConnection as testDriveConnection, getDriveOAuthServerStatus, startDrivePersistentOAuth } from "../gdrive/drive-service.js";
 import { openYouTubeDownloadModal } from "./youtube-modal.js";
+import { openBilibiliDownloadModal } from "./bilibili-modal.js";
 import { shareOrDownloadLibrary, importLibraryData, exportLibraryToDrive, importLibraryFromDrive, getDriveSyncFileInfo, sanitizeCustomInvidiousUrl } from "../store/sync-service.js";
 import { findDuplicateGroups, cleanDuplicateTracks } from "../store/dedup-service.js";
 // 属性値のエスケープは escapeHtml で代用 (quote/&/</> をエスケープ)
@@ -856,6 +857,12 @@ export async function mount(root) {
     });
   });
 
+  refs.btnSettingsBilibili?.addEventListener("click", () => {
+    openBilibiliDownloadModal({
+      onSaved: () => remount(),
+    });
+  });
+
   refs.customInvidiousInput?.addEventListener("change", () => {
     const raw = refs.customInvidiousInput.value.trim();
     if (!raw) {
@@ -1338,7 +1345,7 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
       </div>
 
       <div class="settings-section" id="settings-sec-youtube">
-        <h2>▶ YouTube 取り込み</h2>
+        <h2>▶ YouTube / Bilibili 取り込み</h2>
         <div class="settings-row">
           <div>
             <div class="label">YouTube 音源保存 & カット編集</div>
@@ -1346,6 +1353,15 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
           </div>
           <div>
             <button class="btn" id="btn-settings-youtube" style="background: #cc0000; color: #fff; font-weight: bold; white-space: nowrap;">▶ YouTube 保存</button>
+          </div>
+        </div>
+        <div class="settings-row">
+          <div>
+            <div class="label">Bilibili 無変換 M4A 保存</div>
+            <div class="help">Bilibili の URL / BV ID / b23.tv から最高ビットレートの DASH M4A (audio/mp4) を再エンコードなしで取得して保存します（分P対応）。</div>
+          </div>
+          <div>
+            <button class="btn" id="btn-settings-bilibili" style="background: #fb7299; color: #fff; font-weight: bold; white-space: nowrap;">📺 Bilibili M4A</button>
           </div>
         </div>
         <div class="settings-row">
@@ -1686,6 +1702,7 @@ function collect(root) {
     btnCopyPlaybackDiag: root.querySelector("#btn-copy-playback-diag"),
     btnGdriveClearCache: root.querySelector("#btn-gdrive-clear-cache"),
     btnSettingsYouTube: root.querySelector("#btn-settings-youtube"),
+    btnSettingsBilibili: root.querySelector("#btn-settings-bilibili"),
     customInvidiousInput: root.querySelector("#custom-invidious-input"),
     btnSyncExport: root.querySelector("#btn-sync-export"),
     btnSyncImport: root.querySelector("#btn-sync-import"),

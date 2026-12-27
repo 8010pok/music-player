@@ -21,6 +21,7 @@ import { editTrackMetadata, editSelectedTracksMetadata } from "./metadata-editor
 import { openPlayerSoundModal } from "./view-player.js";
 import { openDriveImportModal, isDriveConnected } from "../gdrive/drive-service.js";
 import { openYouTubeDownloadModal } from "./youtube-modal.js";
+import { openBilibiliDownloadModal } from "./bilibili-modal.js";
 import { openVideoExtractModal } from "./video-extract-modal.js";
 import { openArtworkFetcherModal } from "./artwork-fetcher-modal.js";
 import { exportLibraryToDrive, importLibraryFromDrive, getDriveSyncFileInfo, syncLibraryWithDrive, recordLibraryModified } from "../store/sync-service.js";
@@ -626,6 +627,16 @@ export async function mount(root) {
       });
     });
   }
+  if (refs.addBilibiliBtn) {
+    refs.addBilibiliBtn.addEventListener("click", () => {
+      openBilibiliDownloadModal({
+        onSaved: async () => {
+          await reloadTracks(activeRefs || refs);
+          await refreshStorage(activeRefs || refs);
+        },
+      });
+    });
+  }
   if (refs.syncQuickBtn) {
     refs.syncQuickBtn.addEventListener("click", () => openSyncModal(refs));
   }
@@ -948,6 +959,7 @@ function render() {
           <div class="library-add-buttons" style="margin-top: 8px;">
             <button class="btn btn-add-source btn-add-gdrive primary" id="btn-add-gdrive" title="Google Drive から曲やフォルダを一括追加">☁ Google Drive</button>
             <button class="btn btn-add-source btn-add-youtube" id="btn-add-youtube" title="YouTubeのリンクから音源をダウンロードしてGoogle Drive/端末に保存">▶ YouTubeから保存</button>
+            <button class="btn btn-add-source btn-add-bilibili" id="btn-add-bilibili" title="Bilibiliのリンクから無変換M4A音源をダウンロードしてGoogle Drive/端末に保存">📺 Bilibili M4A</button>
             <button class="btn btn-add-source btn-add-combined" id="btn-add-combined" title="端末内の音源ファイル・フォルダを追加">📁 端末から追加</button>
           </div>
           <span id="rescan-progress" class="rescan-progress"></span>
@@ -1093,6 +1105,7 @@ function collectRefs(root) {
     addFolderBtn: root.querySelector("#btn-add-folder"),
     addGdriveBtn: root.querySelector("#btn-add-gdrive"),
     addYouTubeBtn: root.querySelector("#btn-add-youtube"),
+    addBilibiliBtn: root.querySelector("#btn-add-bilibili"),
     syncQuickBtn: root.querySelector("#btn-sync-quick"),
     rescanBtn: root.querySelector("#btn-rescan-meta"),
     rescanProgress: root.querySelector("#rescan-progress"),
@@ -2350,6 +2363,7 @@ function setBulkButtonsDisabled(refs, disabled) {
   if (refs.addFolderBtn) refs.addFolderBtn.disabled = disabled;
   if (refs.addGdriveBtn) refs.addGdriveBtn.disabled = disabled;
   if (refs.addYouTubeBtn) refs.addYouTubeBtn.disabled = disabled;
+  if (refs.addBilibiliBtn) refs.addBilibiliBtn.disabled = disabled;
   if (refs.syncQuickBtn) refs.syncQuickBtn.disabled = disabled;
   if (refs.rescanBtn) refs.rescanBtn.disabled = disabled;
 }

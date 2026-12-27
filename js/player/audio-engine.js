@@ -4059,6 +4059,7 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
   scheduleSilenceCheck(session);
 
   startPlayingWatchdog(myAttemptId, track, 0, isDirectStream);
+  resumeSessionActivator().catch(() => {});
 
   logPlaybackEvent("play_called", { targetEl: audioEl, track, attemptId: myAttemptId });
   const playPromise = audioEl.play();
@@ -4093,6 +4094,7 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
           playCount: (track.playCount || 0) + 1,
           lastPlayedAt: Date.now(),
         }).catch(() => {});
+        armResumeWatchdog();
         schedulePreload();
       })
       .catch(async (e) => {
@@ -5062,6 +5064,9 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
 
   teardownStandby();
   setupAudioSession();
+  // iOS/iPadOS で streamAudioEl (audioContextState=none) 再生開始時に無音で始まるのを防ぐため、
+  // 音声経路に未接続の独立アクティベータで AVAudioSession を非ブロッキング再活性化する
+  resumeSessionActivator().catch(() => {});
   resetSession(track?.id);
 
   const myToken = ++state.transitionToken;
@@ -5637,6 +5642,7 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
               if (Math.abs((audioEl.currentTime || 0) - startTime) < 1.5) startTimeApplied = true;
             } catch {}
           }
+          armResumeWatchdog();
         }).catch(async (err) => {
           logPlaybackEvent("play_rejected", { targetEl: audioEl, track, attemptId: myAttemptId, error: err, playPromiseResult: `rejected: ${err?.name || err?.message || err}` });
           clearTransitioning();
@@ -5671,38 +5677,63 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
           }
 
           if (err?.name === "AbortError" && !state.userPausedExplicitly && myToken === state.transitionToken && !session.isStale && appState.get().currentTrack?.id === track.id) {
-            try {
-              await new Promise((r) => setTimeout(r, 60));
-              if (!state.userPausedExplicitly && myToken === state.transitionToken && !session.isStale && appState.get().currentTrack?.id === track.id) {
+            const retryDelays = [200, 600];
+            let lastRetryErr = err;
+            for (const delayMs of retryDelays) {
+              try {
+                await new Promise((r) => setTimeout(r, delayMs));
+                if (state.userPausedExplicitly || myToken !== state.transitionToken || session.isStale || appState.get().currentTrack?.id !== track.id) {
+                  return;
+                }
                 await audioEl.play();
                 state.consecutiveSkips = 0;
+                armResumeWatchdog();
+                return;
+              } catch (retryErr) {
+                lastRetryErr = retryErr;
+                if (retryErr?.name !== "AbortError") break;
               }
-            } catch (retryErr) {
-              if (myToken === state.transitionToken && !session.isStale) {
-                if (retryErr?.name === "NotAllowedError") {
-                  if (session) session.playbackStatus = "paused";
-                  appState.set({
-                    isPlaying: false,
-                    loadingTrackId: null,
-                    playbackStatus: "paused",
-                    currentTime: startTime || appState.get().currentTime || 0,
-                  });
-                  if (navigator.mediaSession) {
-                    try { navigator.mediaSession.playbackState = "paused"; } catch {}
-                  }
-                  updateMediaPositionState({ position: startTime || 0, duration: track.duration });
-                  toast(isDrive ? "Driveへ接続しました。再生ボタンを押すと続きから再開します" : "ブラウザの自動再生制限により一時停止しました。再生ボタンを押してください", "ok", 4000);
-                  return;
+            }
+            if (myToken === state.transitionToken && !session.isStale) {
+              if (lastRetryErr?.name === "NotAllowedError") {
+                if (session) session.playbackStatus = "paused";
+                appState.set({
+                  isPlaying: false,
+                  loadingTrackId: null,
+                  playbackStatus: "paused",
+                  currentTime: startTime || appState.get().currentTime || 0,
+                });
+                if (navigator.mediaSession) {
+                  try { navigator.mediaSession.playbackState = "paused"; } catch {}
                 }
-                if (shouldAttemptBlobFallback(session, track, retryErr)) {
-                  const recovered = await attemptDriveFlacBlobFallback(session, track, myAttemptId, retryErr);
-                  if (recovered) return;
-                }
-                if (await attemptCachedBlobRecovery(session, track, myAttemptId, retryErr)) {
-                  return;
-                }
-                handlePlaybackFinalFailure(myAttemptId, track, retryErr);
+                updateMediaPositionState({ position: startTime || 0, duration: track.duration });
+                toast(isDrive ? "Driveへ接続しました。再生ボタンを押すと続きから再開します" : "ブラウザの自動再生制限により一時停止しました。再生ボタンを押してください", "ok", 4000);
+                return;
               }
+              if (shouldAttemptBlobFallback(session, track, lastRetryErr)) {
+                const recovered = await attemptDriveFlacBlobFallback(session, track, myAttemptId, lastRetryErr);
+                if (recovered) return;
+              }
+              if (await attemptCachedBlobRecovery(session, track, myAttemptId, lastRetryErr)) {
+                return;
+              }
+              // AbortError が残った場合は MediaSession を "none" で殺さず paused で待機する
+              if (lastRetryErr?.name === "AbortError") {
+                if (session) session.playbackStatus = "paused";
+                appState.set({
+                  isPlaying: false,
+                  loadingTrackId: null,
+                  playbackStatus: "paused",
+                  currentTime: startTime || appState.get().currentTime || 0,
+                });
+                if (navigator.mediaSession) {
+                  try { navigator.mediaSession.playbackState = "paused"; } catch {}
+                }
+                ensureMediaSessionActions();
+                updateMediaPositionState({ position: startTime || 0, duration: track.duration });
+                return;
+              }
+              handlePlaybackFinalFailure(myAttemptId, track, lastRetryErr);
             }
           } else {
             handlePlaybackFinalFailure(myAttemptId, track, err);
@@ -6774,7 +6805,13 @@ export async function handleVisibilityChange() {
     return;
   }
 
-  // 3. すでに再生中 (!paused) かつ mainAudioEl 再生中なら、suspended / interrupted Context のみ復帰補助
+  // 3. 再生中（!userPausedExplicitly）で復帰した場合は、端末プレイヤー操作を維持するため
+  //    AudioSession と MediaSession アクションを再登録する
+  if (!state.userPausedExplicitly && appState.get().currentTrack) {
+    setupAudioSession();
+    ensureMediaSessionActions();
+  }
+  //    すでに再生中 (!paused) かつ mainAudioEl 再生中なら、suspended / interrupted Context のみ復帰補助
   //    （※ paused の要素に対して勝手に play() は絶対に呼ばない）
   if (!state.userPausedExplicitly && activeAudioEl === mainAudioEl && mainAudioEl && !mainAudioEl.paused) {
     resumeEqContext().catch(() => {});

@@ -1179,7 +1179,7 @@
 
 .library-add-buttons {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 8px;
 }
 
@@ -1213,6 +1213,12 @@
   border: 1px solid #cc0000;
 }
 
+.library-add-buttons .btn-add-bilibili {
+  background: #fb7299;
+  color: #ffffff;
+  border: 1px solid #fb7299;
+}
+
 .library-add-buttons .btn-add-combined {
   background: var(--bg-elev-2);
   color: var(--fg);
@@ -1230,13 +1236,11 @@
     gap: 8px;
   }
   .library-add-buttons .btn-add-gdrive,
-  .library-add-buttons #btn-add-gdrive {
-    grid-column: 1 / -1;
-    min-height: 42px;
-    font-size: 14px;
-  }
+  .library-add-buttons #btn-add-gdrive,
   .library-add-buttons .btn-add-youtube,
   .library-add-buttons #btn-add-youtube,
+  .library-add-buttons .btn-add-bilibili,
+  .library-add-buttons #btn-add-bilibili,
   .library-add-buttons .btn-add-combined,
   .library-add-buttons #btn-add-combined {
     min-height: 38px;
