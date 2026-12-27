@@ -11,6 +11,7 @@ import {
   fetchBilibiliInfo,
   downloadBilibiliM4a,
   fetchBilibiliArtworkBlob,
+  extractBilibiliShareTitle,
 } from "../bilibili/bilibili-service.js";
 import { isDriveConnected, uploadFileToDrive, requestGisToken } from "../gdrive/drive-service.js";
 import { putTrack, getAllTracks } from "../store/library-db.js";
@@ -47,11 +48,11 @@ export function openBilibiliDownloadModal({ onSaved = null } = {}) {
 
     <div id="bili-step-input">
       <div style="margin-bottom: 12px; line-height: 1.5; color: var(--fg-muted); font-size: 12px;">
-        Bilibili の動画リンクまたは BV ID を入力します。<br/>
+        Bilibili の動画リンク・BV ID・シェア文（<code>【タイトル】 https://b23.tv/...</code>）をそのまま貼り付けできます。<br/>
         最高ビットレートの <strong>無変換 M4A (AAC / audio/mp4)</strong> をそのまま取得します（再エンコードによる劣化なし）。
       </div>
       <div class="bili-row">
-        <input type="text" id="bili-url-input" class="bili-input" placeholder="https://www.bilibili.com/video/BV... または BV..." />
+        <input type="text" id="bili-url-input" class="bili-input" placeholder="URL / BV... / 【タイトル】 https://b23.tv/..." />
         <button class="btn primary" id="btn-bili-fetch" style="background: #fb7299; color: #fff; font-weight: 600; border: none; white-space: nowrap;">情報取得</button>
       </div>
     </div>
@@ -165,13 +166,19 @@ export function openBilibiliDownloadModal({ onSaved = null } = {}) {
   async function loadInfo(rawInput, page = null) {
     if (isBusy) return;
     isBusy = true;
+    const shareTitle = extractBilibiliShareTitle(rawInput);
     stepInput.style.display = "none";
     stepReady.style.display = "none";
     stepLoading.style.display = "block";
-    loadingStatus.textContent = "Bilibili 動画情報を取得中…";
+    loadingStatus.textContent = shareTitle
+      ? `「${shareTitle}」の情報を取得中…`
+      : "Bilibili 動画情報を取得中…";
     loadingBar.style.width = "30%";
     try {
       const info = await fetchBilibiliInfo(rawInput, { page });
+      if (shareTitle && (!info.title || info.title === info.bvid)) {
+        info.title = shareTitle;
+      }
       loadingBar.style.width = "100%";
       currentArtworkBlob = null;
       if (info.thumbnailUrl) {

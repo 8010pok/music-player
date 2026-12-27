@@ -6,10 +6,12 @@
  * - 再エンコードなし（無変換パススルー）
  */
 
-const BVID_MATCH_RE = /\b(BV[0-9A-Za-z]{10})\b/;
+const BVID_MATCH_RE = /(?:^|[^0-9A-Za-z])(BV[0-9A-Za-z]{10})(?=$|[^0-9A-Za-z])/;
+const B23_MATCH_RE = /https?:\/\/b23\.tv\/[0-9A-Za-z_-]{4,32}(?:\?[^\s\u3000】」）】]*)?/i;
 
 /**
- * Bilibili の URL または BV ID から { bvid, page, shortUrl } を抽出する
+ * Bilibili の URL / BV ID / シェア文（例: 【タイトル-哔哩哔哩】 https://b23.tv/xxx）から
+ * { bvid, page, shortUrl } を抽出する
  * @param {string} input
  * @returns {{ bvid: string|null, page: number, shortUrl: string|null }|null}
  */
@@ -17,13 +19,21 @@ export function extractBilibiliId(input) {
   if (!input || typeof input !== "string") return null;
   const str = input.trim();
 
-  // 短縮 URL: https://b23.tv/xxxxxx
-  if (/^https?:\/\/b23\.tv\/[0-9A-Za-z_-]{4,32}/i.test(str)) {
-    const cleanShort = str.replace(/^http:\/\//i, "https://").split(/[?#]/)[0];
-    return { bvid: null, page: 1, shortUrl: cleanShort };
+  // 短縮 URL: https://b23.tv/xxxxxx（先頭にタイトル等が付いたシェア文にも対応）
+  const shortMatch = str.match(B23_MATCH_RE);
+  if (shortMatch) {
+    const rawShort = shortMatch[0].replace(/^http:\/\//i, "https://");
+    const cleanShort = rawShort.split(/[?#]/)[0];
+    let page = 1;
+    const pMatch = rawShort.match(/[?&]p=(\d+)/i);
+    if (pMatch) {
+      const parsed = parseInt(pMatch[1], 10);
+      if (Number.isFinite(parsed) && parsed >= 1) page = parsed;
+    }
+    return { bvid: null, page, shortUrl: cleanShort };
   }
 
-  // 直接 BV ID または bilibili.com URL
+  // 直接 BV ID または bilibili.com URL（シェア文内に含まれる場合にも対応）
   const bvMatch = str.match(BVID_MATCH_RE);
   if (!bvMatch) return null;
 
@@ -38,6 +48,20 @@ export function extractBilibiliId(input) {
 }
 
 /**
+ * Bilibili のシェア文（例: 【タイトル-哔哩哔哩】 https://b23.tv/xxx）からタイトル候補を抽出する
+ * @param {string} input
+ * @returns {string}
+ */
+export function extractBilibiliShareTitle(input) {
+  if (!input || typeof input !== "string") return "";
+  const m = input.match(/【([^】]+)】/);
+  if (!m) return "";
+  return m[1]
+    .replace(/[-_](?:哔哩哔哩|bilibili)(?:[-_]bilibili)?\s*$/i, "")
+    .trim();
+}
+
+/**
  * Bilibili の動画情報および最高音質 DASH M4A 音声 URL を取得
  * @param {string} input URL または BV ID
  * @param {{ page?: number }} [opts]
@@ -49,8 +73,10 @@ export async function fetchBilibiliInfo(input, { page = null } = {}) {
     throw new Error("有効な Bilibili URL または BV ID（例: BV1xxxxxxxxx）を入力してください");
   }
 
-  const targetPage = (typeof page === "number" && page >= 1) ? page : parsed.page;
-  const qs = new URLSearchParams({ action: "info", p: String(targetPage) });
+  const explicitPage = (typeof page === "number" && page >= 1) ? page : null;
+  const targetPage = explicitPage ?? (parsed.page > 1 ? parsed.page : null);
+  const qs = new URLSearchParams({ action: "info" });
+  if (targetPage !== null) qs.set("p", String(targetPage));
   if (parsed.bvid) {
     qs.set("bvid", parsed.bvid);
   } else if (parsed.shortUrl) {

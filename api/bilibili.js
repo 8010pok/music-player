@@ -14,6 +14,8 @@ export const config = {
 
 const BILI_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const BILI_REFERER = "https://www.bilibili.com/";
+const BILI_ORIGIN = "https://www.bilibili.com";
+const BILI_ACCEPT_LANG = "zh-CN,zh;q=0.9,ja;q=0.8,en;q=0.7";
 const BVID_RE = /^BV[0-9A-Za-z]{10}$/;
 
 const WBI_MIXIN_KEY_ENC_TAB = [
@@ -22,6 +24,13 @@ const WBI_MIXIN_KEY_ENC_TAB = [
   61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11,
   36, 20, 34, 44, 52,
 ];
+
+let cachedVisitorCookie = { value: "", expiresAt: 0 };
+
+/** テスト用: キャッシュ済みビジター Cookie をクリアする */
+export function _resetBiliVisitorCookieCache() {
+  cachedVisitorCookie = { value: "", expiresAt: 0 };
+}
 
 export function isValidBvid(bvid) {
   return typeof bvid === "string" && BVID_RE.test(bvid);
@@ -70,6 +79,11 @@ export function isAllowedB23Url(rawUrl) {
   }
 }
 
+function isAllowedBilibiliPageHost(hostname) {
+  const h = String(hostname || "").toLowerCase();
+  return h === "bilibili.com" || h.endsWith(".bilibili.com");
+}
+
 function isSafeAudioContentType(ct) {
   const mime = String(ct || "").split(";")[0].trim().toLowerCase();
   if (!mime) return true;
@@ -113,6 +127,184 @@ function baseHeaders(allowOrigin, extra = {}) {
     h["Vary"] = "Origin";
   }
   return h;
+}
+
+function buildBiliApiHeaders(cookie = "", referer = BILI_REFERER) {
+  const headers = {
+    "User-Agent": BILI_UA,
+    "Referer": referer,
+    "Origin": BILI_ORIGIN,
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": BILI_ACCEPT_LANG,
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-site",
+  };
+  if (cookie) headers["Cookie"] = cookie;
+  return headers;
+}
+
+function buildBiliPageHeaders(cookie = "") {
+  const headers = {
+    "User-Agent": BILI_UA,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": BILI_ACCEPT_LANG,
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Upgrade-Insecure-Requests": "1",
+  };
+  if (cookie) headers["Cookie"] = cookie;
+  return headers;
+}
+
+function extractSetCookies(res) {
+  const pairs = [];
+  let rawList = [];
+  if (typeof res?.headers?.getSetCookie === "function") {
+    rawList = res.headers.getSetCookie();
+  } else {
+    const combined = res?.headers?.get?.("set-cookie");
+    if (combined) {
+      rawList = combined.split(/,(?=\s*[^;\s]+=)/);
+    }
+  }
+  for (const item of rawList) {
+    const first = String(item || "").split(";")[0].trim();
+    if (/^[A-Za-z0-9_.-]+=/.test(first)) pairs.push(first);
+  }
+  return pairs;
+}
+
+function mergeCookieStrings(...cookieParts) {
+  const map = new Map();
+  for (const part of cookieParts) {
+    if (!part) continue;
+    const segments = Array.isArray(part) ? part : String(part).split(";");
+    for (const seg of segments) {
+      const s = seg.trim();
+      const eq = s.indexOf("=");
+      if (eq <= 0) continue;
+      const k = s.slice(0, eq).trim();
+      const v = s.slice(eq + 1).trim();
+      if (k && v) map.set(k, v);
+    }
+  }
+  return Array.from(map.entries()).map(([k, v]) => `${k}=${v}`).join("; ");
+}
+
+/**
+ * Bilibili 公開ビジター API (x/frontend/finger/spi) とトップページの Set-Cookie から
+ * 匿名セッション Cookie (buvid3 / buvid4 / b_nut) を取得・キャッシュする（HTTP 412 対策）。
+ */
+async function getBiliVisitorCookie({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && cachedVisitorCookie.value && cachedVisitorCookie.expiresAt > now) {
+    return cachedVisitorCookie.value;
+  }
+
+  let cookie = "";
+  const nowSec = Math.floor(now / 1000);
+
+  // 1. x/frontend/finger/spi で buvid3 / buvid4 を取得
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch("https://api.bilibili.com/x/frontend/finger/spi", {
+        headers: buildBiliApiHeaders("", BILI_REFERER),
+        signal: ctrl.signal,
+      });
+      if (res.ok) {
+        const setCookies = extractSetCookies(res);
+        const json = await res.json();
+        const b3 = json?.data?.b_3;
+        const b4 = json?.data?.b_4;
+        const spiParts = [];
+        if (b3) spiParts.push(`buvid3=${b3}`);
+        if (b4) spiParts.push(`buvid4=${b4}`);
+        cookie = mergeCookieStrings(cookie, setCookies, spiParts);
+      }
+    } finally {
+      clearTimeout(t);
+    }
+  } catch {}
+
+  // 2. buvid3 が未取得なら www.bilibili.com から匿名 Set-Cookie を取得
+  if (!cookie.includes("buvid3=")) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 5000);
+      try {
+        const res = await fetch("https://www.bilibili.com/", {
+          method: "GET",
+          headers: buildBiliPageHeaders(cookie),
+          redirect: "follow",
+          signal: ctrl.signal,
+        });
+        const setCookies = extractSetCookies(res);
+        try { res.body?.cancel?.().catch(() => {}); } catch {}
+        cookie = mergeCookieStrings(cookie, setCookies);
+      } finally {
+        clearTimeout(t);
+      }
+    } catch {}
+  }
+
+  if (cookie && !cookie.includes("b_nut=")) {
+    cookie = mergeCookieStrings(cookie, `b_nut=${nowSec}`);
+  }
+
+  if (cookie) {
+    cachedVisitorCookie = { value: cookie, expiresAt: now + 30 * 60 * 1000 };
+  }
+  return cookie;
+}
+
+/**
+ * HTML 文字列中の指定マーカー直後に現れる JSON オブジェクトを括弧バランスで安全に抽出する
+ * @param {string} html
+ * @param {string} marker 例: "window.__INITIAL_STATE__="
+ * @returns {object|null}
+ */
+export function extractJsonObjectAfter(html, marker) {
+  if (typeof html !== "string" || !marker) return null;
+  const idx = html.indexOf(marker);
+  if (idx === -1) return null;
+  const start = html.indexOf("{", idx + marker.length);
+  if (start === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        try {
+          return JSON.parse(html.slice(start, i + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
 }
 
 // Pure-JS MD5 for WBI signing (works identically on Edge Runtime and Node.js)
@@ -215,57 +407,123 @@ async function resolveB23ShortUrl(shortUrl) {
   if (!isAllowedB23Url(shortUrl)) {
     throw new Error("不正な b23.tv 短縮 URL です");
   }
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 5000);
-  try {
-    const res = await fetch(shortUrl, {
-      method: "GET",
-      headers: { "User-Agent": BILI_UA },
-      redirect: "manual",
-      signal: ctrl.signal,
-    });
+  const cookie = await getBiliVisitorCookie();
+  let currentUrl = shortUrl;
+  const MAX_HOPS = 3;
+  for (let hop = 0; hop < MAX_HOPS; hop++) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    let res;
+    try {
+      res = await fetch(currentUrl, {
+        method: "GET",
+        headers: buildBiliPageHeaders(cookie),
+        redirect: "manual",
+        signal: ctrl.signal,
+      });
+    } finally {
+      clearTimeout(t);
+    }
     const loc = res.headers.get("location");
+    try { res.body?.cancel?.().catch(() => {}); } catch {}
     if (!loc) {
-      throw new Error("b23.tv のリダイレクト先が見つかりません");
+      throw new Error(`b23.tv のリダイレクト先が見つかりません (HTTP ${res.status})`);
     }
-    const resolved = new URL(loc, shortUrl);
-    if (!resolved.hostname.toLowerCase().endsWith(".bilibili.com") && resolved.hostname.toLowerCase() !== "bilibili.com") {
-      throw new Error("b23.tv のリダイレクト先が Bilibili ではありません");
+    const resolved = new URL(loc, currentUrl);
+    if (isAllowedBilibiliPageHost(resolved.hostname)) {
+      const m = resolved.pathname.match(/\/video\/(BV[0-9A-Za-z]{10})/);
+      if (!m) {
+        throw new Error("短縮 URL から BV ID を抽出できませんでした");
+      }
+      const pRaw = parseInt(resolved.searchParams.get("p") || "1", 10);
+      return { bvid: m[1], page: Number.isFinite(pRaw) && pRaw >= 1 ? pRaw : 1 };
     }
-    const m = resolved.pathname.match(/\/video\/(BV[0-9A-Za-z]{10})/);
-    if (!m) {
-      throw new Error("短縮 URL から BV ID を抽出できませんでした");
+    if (resolved.hostname.toLowerCase() === "b23.tv" && isAllowedB23Url(resolved.href.split(/[?#]/)[0])) {
+      currentUrl = resolved.href;
+      continue;
     }
-    const pRaw = parseInt(resolved.searchParams.get("p") || "1", 10);
-    return { bvid: m[1], page: Number.isFinite(pRaw) && pRaw >= 1 ? pRaw : 1 };
-  } finally {
-    clearTimeout(t);
+    throw new Error("b23.tv のリダイレクト先が Bilibili ではありません");
   }
+  throw new Error("b23.tv のリダイレクト回数が上限を超えました");
 }
 
-async function fetchJsonWithTimeout(url, timeoutMs = 8000) {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+async function fetchJsonWithTimeout(url, { timeoutMs = 8000, cookie = "", referer = BILI_REFERER, retryOn412 = true } = {}) {
+  const activeCookie = cookie || await getBiliVisitorCookie();
+  const attempt = async (ck) => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        headers: buildBiliApiHeaders(ck, referer),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) {
+        const err = new Error(`Bilibili API HTTP ${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
+      return await res.json();
+    } finally {
+      clearTimeout(t);
+    }
+  };
+
   try {
-    const res = await fetch(url, {
-      headers: {
-        "User-Agent": BILI_UA,
-        "Referer": BILI_REFERER,
-        "Accept": "application/json",
-      },
-      signal: ctrl.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Bilibili API HTTP ${res.status}`);
+    return await attempt(activeCookie);
+  } catch (err) {
+    if (retryOn412 && err?.status === 412) {
+      const refreshedCookie = await getBiliVisitorCookie({ forceRefresh: true });
+      return await attempt(refreshedCookie);
     }
-    return await res.json();
-  } finally {
-    clearTimeout(t);
+    throw err;
   }
 }
 
-async function fetchWbiKeys() {
-  const json = await fetchJsonWithTimeout("https://api.bilibili.com/x/web-interface/nav", 5000);
+async function fetchBiliVideoPageState(bvid, page = 1, cookie = "") {
+  const activeCookie = cookie || await getBiliVisitorCookie();
+  const pageUrl = page > 1
+    ? `https://www.bilibili.com/video/${encodeURIComponent(bvid)}/?p=${encodeURIComponent(String(page))}`
+    : `https://www.bilibili.com/video/${encodeURIComponent(bvid)}/`;
+  const attempt = async (ck) => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const res = await fetch(pageUrl, {
+        headers: buildBiliPageHeaders(ck),
+        redirect: "follow",
+        signal: ctrl.signal,
+      });
+      if (!res.ok) {
+        const err = new Error(`Bilibili ページ HTTP ${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
+      const html = await res.text();
+      const initialState = extractJsonObjectAfter(html, "window.__INITIAL_STATE__=");
+      const playInfo = extractJsonObjectAfter(html, "window.__playinfo__=");
+      return { initialState, playInfo };
+    } finally {
+      clearTimeout(t);
+    }
+  };
+
+  try {
+    return await attempt(activeCookie);
+  } catch (err) {
+    if (err?.status === 412) {
+      const refreshedCookie = await getBiliVisitorCookie({ forceRefresh: true });
+      return await attempt(refreshedCookie);
+    }
+    throw err;
+  }
+}
+
+async function fetchWbiKeys(cookie = "") {
+  const json = await fetchJsonWithTimeout("https://api.bilibili.com/x/web-interface/nav", {
+    timeoutMs: 5000,
+    cookie,
+    retryOn412: false,
+  });
   const wbiImg = json?.data?.wbi_img;
   if (!wbiImg?.img_url || !wbiImg?.sub_url) return null;
   const imgKey = wbiImg.img_url.slice(wbiImg.img_url.lastIndexOf("/") + 1, wbiImg.img_url.lastIndexOf("."));
@@ -293,18 +551,94 @@ function pickBestDashAudio(playData) {
   return null;
 }
 
+function formatBiliError(err, fallback = "動画情報の取得に失敗しました") {
+  const status = err?.status;
+  const msg = err?.message || String(err || "");
+  if (status === 412 || /\b412\b/.test(msg)) {
+    return "Bilibili 側のアクセス制限 (HTTP 412) により取得できませんでした。少し時間を置くか、別の URL / 回線でお試しください";
+  }
+  return msg || fallback;
+}
+
 async function resolveBilibiliInfo(bvid, requestedPage = 1) {
   if (!isValidBvid(bvid)) {
     throw new Error("不正な Bilibili BV ID です");
   }
 
-  const viewJson = await fetchJsonWithTimeout(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`, 8000);
-  if (viewJson?.code !== 0 || !viewJson?.data) {
-    const msg = viewJson?.message || `code=${viewJson?.code}`;
-    throw new Error(`動画情報の取得に失敗しました (${msg})`);
+  const videoReferer = `https://www.bilibili.com/video/${encodeURIComponent(bvid)}/`;
+  const cookie = await getBiliVisitorCookie();
+
+  let videoData = null;
+  let pagePlayInfo = null;
+  let pageStateFetched = false;
+  let viewError = null;
+  let cachedKeys = null;
+
+  const ensureWbiKeys = async () => {
+    if (cachedKeys) return cachedKeys;
+    try {
+      cachedKeys = await fetchWbiKeys(cookie);
+    } catch {}
+    return cachedKeys;
+  };
+
+  // 1. 通常 view API（ビジター Cookie + ブラウザ互換ヘッダー付き）
+  try {
+    const viewJson = await fetchJsonWithTimeout(
+      `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`,
+      { timeoutMs: 8000, cookie, referer: videoReferer }
+    );
+    if (viewJson?.code === 0 && viewJson?.data) {
+      videoData = viewJson.data;
+    } else {
+      viewError = new Error(`動画情報の取得に失敗しました (${viewJson?.message || `code=${viewJson?.code}`})`);
+    }
+  } catch (err) {
+    viewError = err;
   }
 
-  const d = viewJson.data;
+  // 2. WBI 署名付き view API フォールバック
+  if (!videoData) {
+    try {
+      const keys = await ensureWbiKeys();
+      if (keys) {
+        const signed = signWbiParams({ bvid }, keys.imgKey, keys.subKey);
+        const wbiViewJson = await fetchJsonWithTimeout(
+          `https://api.bilibili.com/x/web-interface/wbi/view?${signed}`,
+          { timeoutMs: 8000, cookie, referer: videoReferer }
+        );
+        if (wbiViewJson?.code === 0 && wbiViewJson?.data) {
+          videoData = wbiViewJson.data;
+        } else {
+          viewError = new Error(`動画情報の取得に失敗しました (${wbiViewJson?.message || `code=${wbiViewJson?.code}`})`);
+        }
+      }
+    } catch (err) {
+      viewError = err;
+    }
+  }
+
+  // 3. 動画ページ HTML (__INITIAL_STATE__ / __playinfo__) フォールバック（HTTP 412 回避に有効）
+  if (!videoData) {
+    try {
+      pageStateFetched = true;
+      const { initialState, playInfo } = await fetchBiliVideoPageState(bvid, requestedPage, cookie);
+      if (initialState?.videoData) {
+        videoData = initialState.videoData;
+      }
+      if (playInfo) {
+        pagePlayInfo = playInfo;
+      }
+    } catch (err) {
+      if (!viewError) viewError = err;
+    }
+  }
+
+  if (!videoData) {
+    throw new Error(formatBiliError(viewError));
+  }
+
+  const d = videoData;
   const pages = Array.isArray(d.pages) && d.pages.length > 0
     ? d.pages.map((p, idx) => ({
         page: p.page || idx + 1,
@@ -322,38 +656,64 @@ async function resolveBilibiliInfo(bvid, requestedPage = 1) {
   let lastCode = null;
   let lastMsg = null;
 
-  // 1. WBI 署名付き playurl（現在の Bilibili 標準・高音質 DASH audio/mp4）
-  try {
-    const keys = await fetchWbiKeys();
-    if (keys) {
-      const signed = signWbiParams(
-        { bvid, cid, qn: 0, fnval: 16, fnver: 0, fourk: 0 },
-        keys.imgKey,
-        keys.subKey
-      );
-      const wbiJson = await fetchJsonWithTimeout(`https://api.bilibili.com/x/player/wbi/playurl?${signed}`, 8000);
-      lastCode = wbiJson?.code;
-      lastMsg = wbiJson?.message;
-      if (wbiJson?.code === 0 && wbiJson?.data) {
-        bestAudio = pickBestDashAudio(wbiJson.data);
-      }
-    }
-  } catch (err) {
-    lastMsg = err?.message || String(err);
+  // 1. HTML フォールバックで既に __playinfo__ が取れていれば即利用
+  if (pagePlayInfo) {
+    bestAudio = pickBestDashAudio(pagePlayInfo?.data || pagePlayInfo?.result || pagePlayInfo);
   }
 
-  // 2. 非署名 playurl フォールバック
+  // 2. WBI 署名付き playurl（現在の Bilibili 標準・高音質 DASH audio/mp4）
+  if (!bestAudio) {
+    try {
+      const keys = await ensureWbiKeys();
+      if (keys) {
+        const signed = signWbiParams(
+          { bvid, cid, qn: 0, fnval: 16, fnver: 0, fourk: 0 },
+          keys.imgKey,
+          keys.subKey
+        );
+        const wbiJson = await fetchJsonWithTimeout(
+          `https://api.bilibili.com/x/player/wbi/playurl?${signed}`,
+          { timeoutMs: 8000, cookie, referer: videoReferer }
+        );
+        lastCode = wbiJson?.code;
+        lastMsg = wbiJson?.message;
+        if (wbiJson?.code === 0 && wbiJson?.data) {
+          bestAudio = pickBestDashAudio(wbiJson.data);
+        }
+      }
+    } catch (err) {
+      lastMsg = formatBiliError(err);
+    }
+  }
+
+  // 3. 非署名 playurl フォールバック
   if (!bestAudio) {
     try {
       const legacyUrl = `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bvid)}&cid=${encodeURIComponent(String(cid))}&fnval=16&fnver=0&fourk=0`;
-      const legacyJson = await fetchJsonWithTimeout(legacyUrl, 8000);
+      const legacyJson = await fetchJsonWithTimeout(legacyUrl, {
+        timeoutMs: 8000,
+        cookie,
+        referer: videoReferer,
+      });
       lastCode = legacyJson?.code;
       lastMsg = legacyJson?.message;
       if (legacyJson?.code === 0 && legacyJson?.data) {
         bestAudio = pickBestDashAudio(legacyJson.data);
       }
     } catch (err) {
-      lastMsg = err?.message || String(err);
+      lastMsg = formatBiliError(err);
+    }
+  }
+
+  // 4. API が弾かれた場合、まだ HTML を取得していなければ動画ページ __playinfo__ を取得
+  if (!bestAudio && !pageStateFetched) {
+    try {
+      const { playInfo } = await fetchBiliVideoPageState(bvid, activePage.page, cookie);
+      if (playInfo) {
+        bestAudio = pickBestDashAudio(playInfo?.data || playInfo?.result || playInfo);
+      }
+    } catch (err) {
+      if (!lastMsg) lastMsg = formatBiliError(err);
     }
   }
 

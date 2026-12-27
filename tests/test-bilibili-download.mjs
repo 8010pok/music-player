@@ -13,9 +13,12 @@ import handler, {
   isAllowedBilibiliAudioUrl,
   isAllowedB23Url,
   signWbiParams,
+  extractJsonObjectAfter,
+  _resetBiliVisitorCookieCache,
 } from "../api/bilibili.js";
 import {
   extractBilibiliId,
+  extractBilibiliShareTitle,
   downloadBilibiliM4a,
 } from "../js/bilibili/bilibili-service.js";
 import crypto from "node:crypto";
@@ -213,6 +216,121 @@ await test("downloadBilibiliM4a rejects HTML/JSON payloads and truncated Content
     assert.equal(progressHits[progressHits.length - 1], 100);
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+// 8. Share text with leading title (real-world Bilibili app copy format)
+await test("extractBilibiliId and extractBilibiliShareTitle parse pasted share text with leading title", () => {
+  const pasted =
+    "【THE YELLOW MONKEY -- 1999.12.29 We Are Petticoat Laner de 公演「This Is For You」Liv-哔哩哔哩】 https://b23.tv/Nbo9uka";
+  assert.deepEqual(extractBilibiliId(pasted), {
+    bvid: null,
+    page: 1,
+    shortUrl: "https://b23.tv/Nbo9uka",
+  });
+  assert.equal(
+    extractBilibiliShareTitle(pasted),
+    "THE YELLOW MONKEY -- 1999.12.29 We Are Petticoat Laner de 公演「This Is For You」Liv"
+  );
+
+  const pastedBv = "【ライブ映像_哔哩哔哩_bilibili】 https://www.bilibili.com/video/BV1xx411c7mD?p=2";
+  assert.deepEqual(extractBilibiliId(pastedBv), {
+    bvid: "BV1xx411c7mD",
+    page: 2,
+    shortUrl: null,
+  });
+  assert.equal(extractBilibiliShareTitle(pastedBv), "ライブ映像");
+
+  const pastedShortWithPage = "【分Pテスト-bilibili】 https://b23.tv/AbCd1234?p=3&share_source=copy";
+  assert.deepEqual(extractBilibiliId(pastedShortWithPage), {
+    bvid: null,
+    page: 3,
+    shortUrl: "https://b23.tv/AbCd1234",
+  });
+});
+
+// 9. Balanced JSON extraction from HTML scripts
+await test("extractJsonObjectAfter safely parses nested JSON with braces and escaped quotes", () => {
+  const html =
+    '<script>window.__INITIAL_STATE__={"videoData":{"bvid":"BV1xx411c7mD","title":"Test } \\"Quote\\""}};(function(){})();</script>';
+  const parsed = extractJsonObjectAfter(html, "window.__INITIAL_STATE__=");
+  assert.deepEqual(parsed, {
+    videoData: { bvid: "BV1xx411c7mD", title: 'Test } "Quote"' },
+  });
+  assert.equal(extractJsonObjectAfter(html, "window.__MISSING__="), null);
+});
+
+// 10. HTTP 412 fallback: visitor cookie + HTML __INITIAL_STATE__ / __playinfo__
+await test("handler resolves b23.tv and falls back to HTML state when view API returns HTTP 412", async () => {
+  const origFetch = globalThis.fetch;
+  _resetBiliVisitorCookieCache();
+  const seenCookies = [];
+  try {
+    globalThis.fetch = async (url, opts = {}) => {
+      const u = String(url);
+      const ck = opts?.headers?.Cookie || "";
+      if (ck) seenCookies.push(ck);
+
+      if (u.includes("/x/frontend/finger/spi")) {
+        return new Response(
+          JSON.stringify({ code: 0, data: { b_3: "test-buvid3", b_4: "test-buvid4" } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (u === "https://b23.tv/Nbo9uka") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://www.bilibili.com/video/BV1xx411c7mD/?p=1" },
+        });
+      }
+      if (u.includes("/x/web-interface/view") || u.includes("/x/web-interface/wbi/view") || u.includes("/x/web-interface/nav")) {
+        return new Response("Precondition Failed", { status: 412 });
+      }
+      if (u.startsWith("https://www.bilibili.com/video/BV1xx411c7mD/")) {
+        const state = {
+          videoData: {
+            bvid: "BV1xx411c7mD",
+            cid: 999,
+            title: "This Is For You",
+            pic: "https://i0.hdslb.com/bfs/archive/cover.jpg",
+            owner: { name: "Uploader" },
+            duration: 240,
+            pages: [{ page: 1, cid: 999, part: "Live", duration: 240 }],
+          },
+        };
+        const playinfo = {
+          data: {
+            dash: {
+              audio: [
+                {
+                  bandwidth: 192000,
+                  codecs: "mp4a.40.2",
+                  baseUrl: "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/12/34.m4s",
+                },
+              ],
+            },
+          },
+        };
+        const html = `<script>window.__INITIAL_STATE__=${JSON.stringify(state)};</script><script>window.__playinfo__=${JSON.stringify(playinfo)};</script>`;
+        return new Response(html, { status: 200, headers: { "Content-Type": "text/html" } });
+      }
+      throw new Error(`Unexpected fetch URL: ${u}`);
+    };
+
+    const req = new Request(
+      `https://app.example/api/bilibili?action=info&shortUrl=${encodeURIComponent("https://b23.tv/Nbo9uka")}`
+    );
+    const res = await handler(req);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.bvid, "BV1xx411c7mD");
+    assert.equal(data.title, "This Is For You");
+    assert.equal(data.audioUrl, "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/12/34.m4s");
+    assert.equal(data.mimeType, "audio/mp4");
+    assert.ok(seenCookies.some((c) => c.includes("buvid3=test-buvid3") && c.includes("buvid4=test-buvid4")));
+  } finally {
+    globalThis.fetch = origFetch;
+    _resetBiliVisitorCookieCache();
   }
 });
 
