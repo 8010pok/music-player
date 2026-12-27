@@ -16,7 +16,7 @@ import { escapeHtml, escapeAttr, toast, confirm, openModal, dismissActiveModal, 
 import { editTrackMetadata, editAlbumMetadata, editSelectedTracksMetadata } from "./metadata-editor.js";
 import { openPlayerSoundModal } from "./view-player.js";
 import { openArtworkFetcherModal } from "./artwork-fetcher-modal.js";
-import { openDriveImportModal } from "../gdrive/drive-service.js";
+import { openDriveImportModal, repairTracksAlbumPlacement } from "../gdrive/drive-service.js";
 
 let album = null;
 let unsubState = null;
@@ -151,6 +151,51 @@ export async function mount(root, options = {}) {
           }
         },
       });
+    });
+  }
+  if (refs.repairAlbumBtn) {
+    refs.repairAlbumBtn.addEventListener("click", async () => {
+      if (!album || !Array.isArray(album.tracks) || album.tracks.length === 0) return;
+      const yes = await confirm(
+        `このアルバム「${album.title}」内の ${album.tracks.length} 曲について、音源本体のタグと Google Drive の元フォルダ構造を読み直し、混ざってしまった曲を元のアルバムへ戻します。\n（※曲の削除は一切行いません。再生回数・お気に入り・メモ・プレイリストは保持されます）`,
+        { okLabel: "元のアルバムへ戻す", danger: false }
+      );
+      if (!yes) return;
+      refs.repairAlbumBtn.disabled = true;
+      const labelEl = refs.repairAlbumBtn.querySelector("span");
+      const origLabel = labelEl ? labelEl.textContent : "元のアルバムへ戻す";
+      try {
+        const res = await repairTracksAlbumPlacement(album.tracks, {
+          onProgress: (cur, tot) => {
+            if (labelEl) labelEl.textContent = `修復中 ${cur}/${tot}`;
+          },
+        });
+        const movedCount = res.movedDetails.length;
+        if (movedCount > 0) {
+          toast(`✅ ${movedCount} 曲を元のアルバムへ戻しました（他 ${res.repaired - movedCount} 曲のメタ情報も修復）`, "ok", 5000);
+        } else if (res.repaired > 0) {
+          toast(`✅ ${res.repaired} 曲のアルバム・ID情報を修復しました`, "ok", 4500);
+        } else {
+          toast("元のアルバムと異なる曲は見つかりませんでした", "info", 4000);
+        }
+        if (!alive) return;
+        const latestTracks = await getAllTracks();
+        if (appState && typeof appState.setTracks === "function") {
+          appState.setTracks(latestTracks);
+        }
+        const latestAlbums = groupTracksIntoAlbums(latestTracks);
+        const curKey = parseQuery().key;
+        if (latestAlbums.some((a) => a.key === curKey)) {
+          await mount(root, { keepSelection: false });
+        } else {
+          back("library", { tab: "albums" });
+        }
+      } catch (e) {
+        toast(`アルバム修復エラー: ${e?.message || e}`, "err", 5000);
+      } finally {
+        if (refs.repairAlbumBtn) refs.repairAlbumBtn.disabled = false;
+        if (labelEl) labelEl.textContent = origLabel;
+      }
     });
   }
   if (refs.editAlbumBtn) {
@@ -416,9 +461,12 @@ function render(alb, relatedAlbums = []) {
             </button>`
           : ""
         }
-        <button class="album-action-btn secondary" id="btn-album-add-drive" title="Google Drive からこのアルバムに曲を追加">
+        <button class="album-action-btn secondary" id="btn-album-add-drive" title="Google Drive から曲を追加（元のアルバムタグ・フォルダ名を保護）">
           <svg class="ic" viewBox="0 0 24 24"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
           <span>Driveから追加</span>
+        </button>
+        <button class="album-action-btn secondary" id="btn-album-repair-placement" title="音源の埋め込みタグ・Driveの元フォルダから混ざった曲を元のアルバムへ戻す（曲は削除されません）">
+          <span>🔧 元のアルバムへ戻す</span>
         </button>
         <button class="album-action-btn secondary" id="btn-album-edit" title="アルバム全体の情報・収録曲を一括編集">
           <svg class="ic" viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34a.9959.9959 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
@@ -526,6 +574,7 @@ function collectRefs(root) {
     cacheAllBtn: root.querySelector("#btn-album-cache-all"),
     cacheBtnText: root.querySelector("#album-cache-btn-text"),
     addDriveBtn: root.querySelector("#btn-album-add-drive"),
+    repairAlbumBtn: root.querySelector("#btn-album-repair-placement"),
     editAlbumBtn: root.querySelector("#btn-album-edit"),
     fetchArtBtn: root.querySelector("#btn-album-fetch-art"),
     selectModeBtn: root.querySelector("#btn-album-select-mode"),

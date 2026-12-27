@@ -28,7 +28,7 @@ import { wipeAll as wipeStats } from "../lastfm/stats-storage.js";
 import { cancel as cancelStatsService, reset as resetStatsService, startIfNeeded as startStatsIfNeeded } from "../lastfm/stats-service.js";
 import { toast, confirm, promptForm, escapeHtml, escapeAttr } from "./components.js";
 import { releaseAllArtwork } from "./artwork-cache.js";
-import { isDriveConnected, disconnectDrive, openDriveImportModal, getDriveStreamSessionStatus, switchDriveAccount, getDriveToken, testConnection as testDriveConnection, getDriveOAuthServerStatus, startDrivePersistentOAuth } from "../gdrive/drive-service.js";
+import { isDriveConnected, disconnectDrive, openDriveImportModal, repairTracksAlbumPlacement, getDriveStreamSessionStatus, switchDriveAccount, getDriveToken, testConnection as testDriveConnection, getDriveOAuthServerStatus, startDrivePersistentOAuth } from "../gdrive/drive-service.js";
 import { openYouTubeDownloadModal } from "./youtube-modal.js";
 import { openBilibiliDownloadModal } from "./bilibili-modal.js";
 import { shareOrDownloadLibrary, importLibraryData, exportLibraryToDrive, importLibraryFromDrive, getDriveSyncFileInfo, sanitizeCustomInvidiousUrl } from "../store/sync-service.js";
@@ -1033,6 +1033,51 @@ export async function mount(root) {
     });
   }
 
+  if (refs.btnRepairAlbums) {
+    refs.btnRepairAlbums.addEventListener("click", async () => {
+      const allTracks = await getAllTracks().catch(() => []);
+      if (allTracks.length === 0) {
+        toast("ライブラリに曲がありません", "info");
+        return;
+      }
+      const yes = await confirm(
+        `全 ${allTracks.length} 曲の埋め込みタグおよび Google Drive の元フォルダ構造を読み直し、別のアルバムへ混ざってしまった曲を元のアルバムへ戻します。\n（※曲の削除は一切行いません。再生回数・お気に入り・メモ・プレイリストはすべて保持されます）`,
+        { okLabel: "全アルバムを自動修復", danger: false }
+      );
+      if (!yes) return;
+
+      refs.btnRepairAlbums.disabled = true;
+      refs.btnRepairAlbums.textContent = "修復中…";
+      if (refs.albumRepairStatus) refs.albumRepairStatus.textContent = `修復中 0 / ${allTracks.length}…`;
+      try {
+        const res = await repairTracksAlbumPlacement(allTracks, {
+          onProgress: (cur, tot) => {
+            if (refs.albumRepairStatus) refs.albumRepairStatus.textContent = `修復中 ${cur} / ${tot}…`;
+          },
+        });
+        const movedCount = res.movedDetails.length;
+        const msg = movedCount > 0
+          ? `✅ ${movedCount} 曲を元のアルバムへ戻しました（合計 ${res.repaired} 曲修復 / 失敗 ${res.failed} 件）`
+          : (res.repaired > 0
+            ? `✅ ${res.repaired} 曲のアルバム・ID情報を修復しました（失敗 ${res.failed} 件）`
+            : `✅ 全 ${res.scanned} 曲を確認しました（ズレている曲はありませんでした）`);
+        if (refs.albumRepairStatus) refs.albumRepairStatus.textContent = msg;
+        toast(msg, "ok", 6000);
+        const latestTracks = await getAllTracks().catch(() => []);
+        if (appState && typeof appState.setTracks === "function") {
+          appState.setTracks(latestTracks);
+        }
+      } catch (err) {
+        const errMsg = `修復エラー: ${err?.message || err}`;
+        if (refs.albumRepairStatus) refs.albumRepairStatus.textContent = `⚠️ ${errMsg}`;
+        toast(errMsg, "err", 5000);
+      } finally {
+        refs.btnRepairAlbums.disabled = false;
+        refs.btnRepairAlbums.textContent = "🔧 全アルバム分類を自動修復";
+      }
+    });
+  }
+
   function remount() {
     // remount でも購読を一度クリアして mount 内で再登録する
     // (mount 冒頭の clearViewSubscriptions() でも実行されるが、
@@ -1430,7 +1475,19 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
       </div>
 
       <div class="settings-section">
-        <h2>🧹 ライブラリの整理・重複削除</h2>
+        <h2>🧹 ライブラリの整理・アルバム修復</h2>
+        <div class="settings-row">
+          <div>
+            <div class="label">混ざったアルバム分類を元の状態へ自動修復</div>
+            <div class="help">
+              別のアルバムへ混ざってしまった曲について、音源本体の埋め込みタグと Google Drive の元フォルダ構造を読み直し、本来のアルバムへ戻します（曲の削除は一切行いません）。
+            </div>
+            <div id="album-repair-status" style="font-size: 12px; color: var(--fg-muted); margin-top: 8px;"></div>
+          </div>
+          <div>
+            <button class="btn primary" id="btn-repair-albums" style="white-space:nowrap;">🔧 全アルバム分類を自動修復</button>
+          </div>
+        </div>
         <div class="settings-row">
           <div>
             <div class="label">重複楽曲を検出・クリーンアップ</div>
@@ -1710,6 +1767,8 @@ function collect(root) {
     btnDriveSyncExport: root.querySelector("#btn-drive-sync-export"),
     btnDriveSyncImport: root.querySelector("#btn-drive-sync-import"),
     driveSyncStatus: root.querySelector("#drive-sync-status"),
+    btnRepairAlbums: root.querySelector("#btn-repair-albums"),
+    albumRepairStatus: root.querySelector("#album-repair-status"),
     btnDedupScan: root.querySelector("#btn-dedup-scan"),
     btnDedupClean: root.querySelector("#btn-dedup-clean"),
     dedupScanStatus: root.querySelector("#dedup-scan-status"),

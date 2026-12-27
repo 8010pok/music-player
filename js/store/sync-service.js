@@ -389,20 +389,19 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
     }
 
     let existing = existingMap.get(incoming.id);
-    if (!existing) {
-      const incomingDriveId = getSyncDriveId(incoming);
-      if (incomingDriveId) {
-        const byDrive = existingByDriveIdMap.get(incomingDriveId);
-        if (byDrive && !matchedExistingIds.has(byDrive.id) && !exactIncomingIds.has(byDrive.id)) {
-          existing = byDrive;
-        }
+    const incomingDriveId = getSyncDriveId(incoming);
+    if (!existing && incomingDriveId) {
+      const byDrive = existingByDriveIdMap.get(incomingDriveId);
+      if (byDrive && !matchedExistingIds.has(byDrive.id) && !exactIncomingIds.has(byDrive.id)) {
+        existing = byDrive;
       }
     }
-    if (!existing) {
-      // ID が異なっていても、同一アルバム・同一バージョン等の厳格条件を満たす未マッチ既存曲のみ照合
-      // （別 Drive ファイル・別アルバム・別ディスク/トラック番号・別バージョン曲は絶対に統合しない）
+    // ★ Google Drive 曲は全端末共通の一意ID (gd-<fileId>) を持つため、
+    //   曲名ベースでのあいまい照合（別曲・別アルバムへの誤吸収）は一切行わない。
+    //   ローカル曲同士 (driveFileId なし) のみ、同一アルバム等の厳格条件で未マッチ既存曲と照合する。
+    if (!existing && !incomingDriveId) {
       const availableExisting = activeExistingTracks.filter(
-        (t) => t && !matchedExistingIds.has(t.id) && !exactIncomingIds.has(t.id)
+        (t) => t && !matchedExistingIds.has(t.id) && !exactIncomingIds.has(t.id) && !getSyncDriveId(t)
       );
       const dup = findDuplicateInList(incoming, availableExisting);
       if (dup) {

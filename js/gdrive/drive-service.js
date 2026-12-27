@@ -8,7 +8,7 @@
  */
 
 import { getPublic, setPublic, getSecret, setSecret } from "../store/settings.js";
-import { putTrack, getTrack, getAllTracks, deleteCachedBlob } from "../store/library-db.js";
+import { putTrack, getTrack, getAllTracks, getBlob, updateTrack, deleteCachedBlob } from "../store/library-db.js";
 import { extractMetadata, readDurationViaAudio } from "../metadata/index.js";
 import { formatFromName, mimeFromName } from "../metadata/util.js";
 import { openModal, toast, escapeHtml, escapeAttr } from "../ui/components.js";
@@ -1381,7 +1381,10 @@ export async function fetchFolderAudioFilesRecursive(
             continue;
           }
           visitedFolderIds.add(item.id);
-          folderQueue.push({ id: item.id, name: item.name || "", depth: curDepth + 1 });
+          const rawSubName = item.name || "";
+          const isDiscSubfolder = /^(?:disc|cd|disk)\s*0*\d+$/i.test(rawSubName.trim());
+          const effectiveSubName = (isDiscSubfolder && curFolderName) ? curFolderName : rawSubName;
+          folderQueue.push({ id: item.id, name: effectiveSubName, depth: curDepth + 1 });
           continue;
         }
 
@@ -1393,7 +1396,10 @@ export async function fetchFolderAudioFilesRecursive(
             if (curDepth + 1 <= maxDepth && visitedFolderIds.size < maxFolders) {
               if (!visitedFolderIds.has(targetId)) {
                 visitedFolderIds.add(targetId);
-                folderQueue.push({ id: targetId, name: item.name || "", depth: curDepth + 1 });
+                const rawShortcutName = item.name || "";
+                const isDiscSubfolder = /^(?:disc|cd|disk)\s*0*\d+$/i.test(rawShortcutName.trim());
+                const effectiveSubName = (isDiscSubfolder && curFolderName) ? curFolderName : rawShortcutName;
+                folderQueue.push({ id: targetId, name: effectiveSubName, depth: curDepth + 1 });
               }
             }
           } else if (targetId && isSupportedDriveAudioFile({ name: item.name, mimeType: targetMime })) {
@@ -2458,6 +2464,7 @@ export function buildDriveTrackRecord({
   // 3. アルバム & アルバムアーティストの決定（明示的 importTarget / 優先順位監査）
   const validTargetAlbum = importTarget && typeof importTarget.album === "string" && importTarget.album.trim() ? importTarget.album.trim() : null;
   const validTargetAlbumArtist = importTarget && importTarget.albumArtist != null ? String(importTarget.albumArtist).trim() : null;
+  const targetOnlyIfMissing = Boolean(importTarget && importTarget.onlyIfMissingAlbum);
 
   const validExistingAlbum = existing && typeof existing.album === "string" && !isInvalidDriveAlbum(existing.album) ? existing.album : null;
   const validMetaAlbum = extractedMeta && typeof extractedMeta.album === "string" && !isInvalidDriveAlbum(extractedMeta.album) ? extractedMeta.album : null;
@@ -2482,15 +2489,17 @@ export function buildDriveTrackRecord({
         preservedAlbumArtist: albumArtist,
       };
     }
-  } else if (validTargetAlbum) {
-    // 明示的 importTarget (新規曲、または既存曲で userEdited: false)
+  } else if (validTargetAlbum && !targetOnlyIfMissing) {
+    // 明示的強制 importTarget (新規曲、または既存曲で userEdited: false)
     album = validTargetAlbum;
     albumArtist = validTargetAlbumArtist != null ? validTargetAlbumArtist : "";
     albumDecisionSource = "import_target";
   } else if (validMetaAlbum) {
-    // 埋め込みタグ
+    // 埋め込みタグ（元のアルバム情報を最優先保護）
     album = validMetaAlbum;
-    albumArtist = (extractedMeta && extractedMeta.albumArtist) || (existing && existing.albumArtist) || "";
+    const albumChangedFromExisting = Boolean(validExistingAlbum && validExistingAlbum !== validMetaAlbum);
+    albumArtist = (extractedMeta && extractedMeta.albumArtist)
+      || (albumChangedFromExisting ? (validMetaArtist || "") : ((existing && existing.albumArtist) || ""));
     albumDecisionSource = "embedded_tag";
   } else if (existing && validExistingAlbum) {
     // 既存レコード（同一 file ID の過去の保存値）
@@ -2507,6 +2516,11 @@ export function buildDriveTrackRecord({
     album = validInferredAlbum;
     albumArtist = (existing && existing.albumArtist) || "";
     albumDecisionSource = "filename_inference";
+  } else if (validTargetAlbum && targetOnlyIfMissing) {
+    // 安全モード: 埋め込みタグ・既存アルバム・フォルダ名のいずれも無い未分類曲のみ追加先アルバムへ配置
+    album = validTargetAlbum;
+    albumArtist = validTargetAlbumArtist != null ? validTargetAlbumArtist : "";
+    albumDecisionSource = "import_target_fallback";
   } else {
     // フォールバック
     album = "Google Drive";
@@ -2950,6 +2964,227 @@ export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false
   };
 }
 
+/**
+ * Google Drive ファイルの親フォルダ名からアルバム名候補を取得する（Disc 1 / CD 2 サブフォルダは1階層上を参照）。
+ * folderCache により同一フォルダの重複 API 呼び出しを抑制する。
+ * @param {string} fileId
+ * @param {Map<string, { name: string, parents: string[] }|null>} folderCache
+ * @param {string} token
+ * @returns {Promise<{ album: string, fileName: string }>}
+ */
+async function fetchDriveFileParentAlbum(fileId, folderCache, token) {
+  if (!fileId || !token) return { album: "", fileName: "" };
+  const fetchMeta = async (id) => {
+    const safeId = assertValidDriveFolderId(id);
+    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(safeId)}?fields=id,name,parents`;
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) return null;
+    return await res.json().catch(() => null);
+  };
+  try {
+    const fileInfo = await fetchMeta(fileId);
+    if (!fileInfo) return { album: "", fileName: "" };
+    const fileName = fileInfo.name || "";
+    const parentId = Array.isArray(fileInfo.parents) && fileInfo.parents.length > 0 ? fileInfo.parents[0] : "";
+    if (!parentId) return { album: "", fileName };
+
+    let parentInfo = folderCache.get(parentId);
+    if (parentInfo === undefined) {
+      parentInfo = await fetchMeta(parentId);
+      folderCache.set(parentId, parentInfo || null);
+    }
+    if (!parentInfo || !parentInfo.name) return { album: "", fileName };
+
+    let candidateName = String(parentInfo.name).trim();
+    if (/^(?:disc|cd|disk)\s*0*\d+$/i.test(candidateName)) {
+      const grandParentId = Array.isArray(parentInfo.parents) && parentInfo.parents.length > 0 ? parentInfo.parents[0] : "";
+      if (grandParentId) {
+        let gpInfo = folderCache.get(grandParentId);
+        if (gpInfo === undefined) {
+          gpInfo = await fetchMeta(grandParentId);
+          folderCache.set(grandParentId, gpInfo || null);
+        }
+        if (gpInfo && gpInfo.name && !isInvalidDriveAlbum(gpInfo.name)) {
+          candidateName = String(gpInfo.name).trim();
+        }
+      }
+    }
+
+    const album = !isInvalidDriveAlbum(candidateName) ? candidateName : "";
+    return { album, fileName };
+  } catch {
+    return { album: "", fileName: "" };
+  }
+}
+
+/**
+ * 混ざってしまったアルバム分類を、音源本体の埋め込みタグ（FLAC/MP3/M4A 等）および
+ * Google Drive の元の親フォルダ構造から安全に元のアルバムへ戻す非破壊修復ツール。
+ *
+ * - 曲を一切削除しない（プレイリスト・再生回数・お気に入り・メモ・歌詞・キー設定・アートワークを全保護）
+ * - 過去バグで id (`gd-XXX`) と `driveFileId` が食い違ったレコードも自動修復
+ * - 修復した曲は `updatedAt = Date.now()` で更新されるため、次回同期で他端末にも正しいアルバムが反映される
+ *
+ * @param {Array<object>} tracks
+ * @param {{ onProgress?: (current: number, total: number, track: object) => void }} [opts]
+ * @returns {Promise<{ scanned: number, repaired: number, driveIdRepaired: number, unchanged: number, failed: number, movedDetails: Array<{ id: string, title: string, fromAlbum: string, toAlbum: string }> }>}
+ */
+export async function repairTracksAlbumPlacement(tracks, { onProgress = null } = {}) {
+  const list = Array.isArray(tracks) ? tracks.filter((t) => t && t.id) : [];
+  const total = list.length;
+  let scanned = 0;
+  let repaired = 0;
+  let driveIdRepaired = 0;
+  let unchanged = 0;
+  let failed = 0;
+  const movedDetails = [];
+
+  const folderCache = new Map();
+  let driveToken = null;
+  const hasAnyDrive = list.some((t) => isDriveTrack(t));
+  if (hasAnyDrive) {
+    try {
+      driveToken = await getDriveToken();
+    } catch {}
+  }
+
+  const isNumeric = (s) => typeof s === "string" && /^\d+$/.test(s.trim());
+  const cleanStr = (v) => (typeof v === "string" ? v.trim() : "");
+
+  for (let i = 0; i < list.length; i++) {
+    const track = list[i];
+    scanned++;
+    if (typeof onProgress === "function") {
+      try { onProgress(i + 1, total, track); } catch {}
+    }
+
+    try {
+      const patch = {};
+      const isGd = isDriveTrack(track);
+      let effectiveFileId = resolveDriveFileId(track) || driveFileIdFromTrackId(track.id);
+
+      // 1. gd-<fileId> なのに driveFileId が別IDに破損していた場合は本来の ID へ戻す
+      if (typeof track.id === "string" && track.id.startsWith("gd-")) {
+        const idDerived = track.id.slice(3).trim();
+        if (idDerived && track.driveFileId && track.driveFileId !== idDerived) {
+          patch.driveFileId = idDerived;
+          effectiveFileId = idDerived;
+          driveIdRepaired++;
+        } else if (idDerived && !track.driveFileId) {
+          patch.driveFileId = idDerived;
+          effectiveFileId = idDerived;
+        }
+      }
+
+      // 2. 音源本体の埋め込みタグを再取得（ローカルキャッシュ優先、未キャッシュ Drive 曲は先頭 1.5MB ヘッダ取得）
+      let extractedMeta = null;
+      let blob = null;
+      try {
+        blob = await getBlob(track.id);
+      } catch {}
+      const fileHintName = track.originalName || `${track.title || "audio"}.${track.format || "mp3"}`;
+      if (blob && blob.size > 0) {
+        try {
+          extractedMeta = await extractMetadata(blob, fileHintName);
+        } catch {}
+      } else if (isGd && effectiveFileId) {
+        try {
+          const headerBlob = await fetchDriveAudioHeader(effectiveFileId, 1572864, Number(track.fileSize) || 0);
+          if (headerBlob && headerBlob.size > 0) {
+            extractedMeta = await extractMetadata(headerBlob, fileHintName);
+          }
+        } catch {}
+      }
+
+      const validMetaAlbum = extractedMeta && !isInvalidDriveAlbum(extractedMeta.album)
+        ? cleanStr(extractedMeta.album)
+        : "";
+      const validMetaAlbumArtist = extractedMeta && cleanStr(extractedMeta.albumArtist) && !isPlaceholderArtist(extractedMeta.albumArtist) && !isNumeric(extractedMeta.albumArtist)
+        ? cleanStr(extractedMeta.albumArtist)
+        : "";
+      const validMetaArtist = extractedMeta && cleanStr(extractedMeta.artist) && !isPlaceholderArtist(extractedMeta.artist) && !isNumeric(extractedMeta.artist)
+        ? cleanStr(extractedMeta.artist)
+        : "";
+
+      // 3. 埋め込みタグにアルバムが無い Drive 曲は、Google Drive 上の元の親フォルダ名を取得して補完
+      let driveParentAlbum = "";
+      let driveFileName = "";
+      if (!validMetaAlbum && isGd && effectiveFileId && driveToken) {
+        const parentRes = await fetchDriveFileParentAlbum(effectiveFileId, folderCache, driveToken);
+        driveParentAlbum = parentRes.album;
+        driveFileName = parentRes.fileName;
+      }
+
+      const targetAlbum = validMetaAlbum || driveParentAlbum;
+      const curAlbum = cleanStr(track.album);
+      const curAlbumArtist = cleanStr(track.albumArtist);
+      const curArtist = cleanStr(track.artist);
+
+      if (targetAlbum && targetAlbum !== curAlbum) {
+        patch.album = targetAlbum;
+        // 元のアルバムへ戻す際、誤って上書きされていた albumArtist も正しいアーティストへ戻す
+        if (validMetaAlbumArtist) {
+          patch.albumArtist = validMetaAlbumArtist;
+        } else if (validMetaArtist) {
+          patch.albumArtist = validMetaArtist;
+        } else if (curArtist && !isPlaceholderArtist(curArtist)) {
+          patch.albumArtist = curArtist;
+        } else {
+          patch.albumArtist = "";
+        }
+      } else if (validMetaAlbumArtist && validMetaAlbumArtist !== curAlbumArtist) {
+        patch.albumArtist = validMetaAlbumArtist;
+      }
+
+      if (validMetaArtist && (isPlaceholderArtist(curArtist) || !curArtist)) {
+        patch.artist = validMetaArtist;
+      }
+      if (extractedMeta?.trackNo && String(extractedMeta.trackNo) !== String(track.trackNo || "")) {
+        patch.trackNo = String(extractedMeta.trackNo);
+      }
+      if (extractedMeta?.discNo && String(extractedMeta.discNo) !== String(track.discNo || "")) {
+        patch.discNo = String(extractedMeta.discNo);
+      }
+      if (extractedMeta?.year && !track.year) {
+        patch.year = String(extractedMeta.year);
+      }
+      if (driveFileName && !track.originalName) {
+        patch.originalName = driveFileName;
+      }
+
+      if (Object.keys(patch).length > 0) {
+        patch.updatedAt = Date.now();
+        await updateTrack(track.id, patch);
+        repaired++;
+        if (patch.album && patch.album !== curAlbum) {
+          movedDetails.push({
+            id: track.id,
+            title: track.title || track.originalName || track.id,
+            fromAlbum: curAlbum || "(不明なアルバム)",
+            toAlbum: patch.album,
+          });
+        }
+      } else {
+        unchanged++;
+      }
+    } catch (err) {
+      console.warn("[drive-service] アルバム分類修復失敗:", track.id, err);
+      failed++;
+    }
+
+    await new Promise((r) => setTimeout(r, 0));
+  }
+
+  return {
+    scanned,
+    repaired,
+    driveIdRepaired,
+    unchanged,
+    failed,
+    movedDetails,
+  };
+}
+
 function stripExt(name) {
   return String(name || "").replace(/\.[^./\\]+$/, "");
 }
@@ -3129,12 +3364,31 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
   const emailDisplay = accountLabel ? ` (${escapeHtml(accountLabel)})` : "";
 
   const targetBannerHtml = (importTarget && importTarget.album)
-    ? `<div class="drive-target-banner">
-        <span class="drive-target-label">💿 追加先アルバム:</span>
-        <span class="drive-target-name">${escapeHtml(importTarget.album)}</span>
-        ${importTarget.albumArtist ? `<span class="drive-target-artist">(${escapeHtml(importTarget.albumArtist)})</span>` : ""}
+    ? `<div class="drive-target-banner" style="flex-direction:column; align-items:flex-start; gap:6px;">
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:4px;">
+          <span class="drive-target-label">💿 参照元アルバム:</span>
+          <span class="drive-target-name">${escapeHtml(importTarget.album)}</span>
+          ${importTarget.albumArtist ? `<span class="drive-target-artist">(${escapeHtml(importTarget.albumArtist)})</span>` : ""}
+        </div>
+        <label style="display:flex; align-items:center; gap:6px; font-size:11px; color:var(--fg-muted); cursor:pointer;">
+          <input type="checkbox" id="chk-drive-force-target" />
+          <span>タグ・フォルダ名を無視して全曲をこのアルバムへ強制統一する（通常はOFF推奨）</span>
+        </label>
       </div>`
     : "";
+
+  const resolveEffectiveImportTarget = (files = []) => {
+    if (!importTarget || !importTarget.album) return null;
+    const distinctFolders = new Set(
+      (files || [])
+        .map((f) => String(f?.folderName || "").trim())
+        .filter((name) => name && !isInvalidDriveAlbum(name))
+    );
+    // 複数サブフォルダ（複数アルバム）を含む一括取り込み時は、混入防止のため強制ターゲットを常に無効化
+    if (distinctFolders.size > 1) return null;
+    const forceTarget = !!container.querySelector("#chk-drive-force-target")?.checked;
+    return forceTarget ? importTarget : { ...importTarget, onlyIfMissingAlbum: true };
+  };
 
   const connServerStatus = await getDriveOAuthServerStatus({ force: true });
   const autoRefreshBannerHtml = connServerStatus.configured && !connServerStatus.hasRefreshToken
@@ -3268,11 +3522,12 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
           }
 
           try {
+            const effectiveTarget = resolveEffectiveImportTarget(selectedFiles);
             const importRes = await importDriveFilesToLibrary(selectedFiles, {
               cacheBlobs: cacheNow,
               normalizeAudio: normalizeNow,
               defaultAlbumName: currentFolderName,
-              importTarget,
+              importTarget: effectiveTarget,
               onProgress: (cur, tot, file) => {
                 const pct = tot > 0 ? Math.round((cur / tot) * 100) : 0;
                 setProgressUI(`追加中 ${cur} / ${tot}: ${file.name}…`, pct);
@@ -3526,11 +3781,12 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       const cacheNow = normalizeNow || !!container.querySelector("#chk-drive-cache-now")?.checked;
       setFolderProgress(`追加中 0 / ${audioFiles.length}…`, 20);
 
+      const effectiveTarget = resolveEffectiveImportTarget(audioFiles);
       const importRes = await importDriveFilesToLibrary(audioFiles, {
         cacheBlobs: cacheNow,
         normalizeAudio: normalizeNow,
         defaultAlbumName: folderName,
-        importTarget,
+        importTarget: effectiveTarget,
         onProgress: (cur, tot, file) => {
           const pct = tot > 0 ? Math.round(20 + (cur / tot) * 80) : 50;
           setFolderProgress(`追加中 ${cur} / ${tot}: ${file.name}…`, pct);

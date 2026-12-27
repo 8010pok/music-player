@@ -103,7 +103,7 @@ globalThis.indexedDB = {
 
 const { areTracksDuplicate, findDuplicateGroups } = await import("../js/store/dedup-service.js");
 const { importLibraryData } = await import("../js/store/sync-service.js");
-const { importDriveFilesToLibrary } = await import("../js/gdrive/drive-service.js");
+const { importDriveFilesToLibrary, buildDriveTrackRecord, repairTracksAlbumPlacement } = await import("../js/gdrive/drive-service.js");
 const { recordTombstone, clearTombstones } = await import("../js/store/tombstone.js");
 const { invalidateTracksCache } = await import("../js/store/library-db.js");
 
@@ -386,6 +386,182 @@ await test("re-imported Drive track has updatedAt newer than Tombstone and survi
     });
     assert.equal(syncRes.deletedCount, 0);
     assert.equal(tracksStore.has("gd-fileRestored"), true, "re-imported Drive track must survive stale remote tombstone");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+// 6. Safe importTarget (onlyIfMissingAlbum: true) never overwrites embedded tags or another album's tracks
+await test("buildDriveTrackRecord with onlyIfMissingAlbum protects embedded tags and folder albums from cross-album mixup", () => {
+  const safeTarget = {
+    targetType: "album",
+    album: "FOUR SEASONS",
+    albumArtist: "THE YELLOW MONKEY",
+    onlyIfMissingAlbum: true,
+  };
+
+  // 別アルバムの埋め込みタグがある曲は元のアルバムへ入る
+  const tagged = buildDriveTrackRecord({
+    file: { id: "file_other_1", name: "01 SPARK.flac", size: "20000000" },
+    existing: null,
+    extractedMeta: { title: "SPARK", artist: "THE YELLOW MONKEY", album: "SICKS", albumArtist: "THE YELLOW MONKEY" },
+    folder: "SICKS",
+    importTarget: safeTarget,
+  });
+  assert.equal(tagged.album, "SICKS");
+  assert.equal(tagged._importDiagnosis.albumDecisionSource, "embedded_tag");
+
+  // タグは無いが別フォルダにある曲も、フォルダ名を尊重して FOUR SEASONS へ吸い込まない
+  const folderOnly = buildDriveTrackRecord({
+    file: { id: "file_other_2", name: "02 Track.flac", size: "20000000" },
+    existing: null,
+    extractedMeta: null,
+    folder: "PUNCH DRUNKARD",
+    importTarget: safeTarget,
+  });
+  assert.equal(folderOnly.album, "PUNCH DRUNKARD");
+  assert.equal(folderOnly._importDiagnosis.albumDecisionSource, "parent_folder");
+
+  // タグもフォルダ名も無い孤立ファイルのみ safeTarget にフォールバック
+  const orphan = buildDriveTrackRecord({
+    file: { id: "file_orphan_1", name: "Bonus.mp3", size: "5000000" },
+    existing: null,
+    extractedMeta: null,
+    folder: "",
+    importTarget: safeTarget,
+  });
+  assert.equal(orphan.album, "FOUR SEASONS");
+  assert.equal(orphan._importDiagnosis.albumDecisionSource, "import_target_fallback");
+});
+
+// 7. Cross-device sync never fuzzy-matches Google Drive tracks onto local tracks
+await test("importLibraryData never fuzzy-matches a Google Drive track onto a local track even with identical title and empty album", async () => {
+  tracksStore.clear();
+  playlistsStore.clear();
+  clearTombstones();
+  invalidateTracksCache();
+
+  tracksStore.set("t-local-1", {
+    id: "t-local-1",
+    source: "local",
+    title: "JAM",
+    artist: "THE YELLOW MONKEY",
+    album: "",
+    duration: 318,
+    addedAt: 1000,
+    updatedAt: 1000,
+  });
+
+  const res = await importLibraryData({
+    app: "music-player",
+    version: 4,
+    tracks: [
+      {
+        id: "gd-drive-1",
+        driveFileId: "drive-1",
+        source: "gdrive",
+        title: "JAM",
+        artist: "THE YELLOW MONKEY",
+        album: "FOUR SEASONS",
+        duration: 318,
+        addedAt: 2000,
+        updatedAt: 2000,
+      },
+    ],
+    playlists: [],
+  });
+
+  assert.equal(res.addedCount, 1);
+  assert.equal(tracksStore.size, 2, "Drive track must be added independently without overwriting local track");
+  assert.equal(tracksStore.get("t-local-1").driveFileId, undefined);
+  assert.equal(tracksStore.get("gd-drive-1").album, "FOUR SEASONS");
+});
+
+// 8. repairTracksAlbumPlacement restores mixed-up tracks via Drive parent folder (including Disc subfolder) and repairs corrupted driveFileId without deleting tracks
+await test("repairTracksAlbumPlacement restores mixed-up albums and corrupted driveFileId while preserving all user data", async () => {
+  tracksStore.clear();
+  blobsStore.clear();
+  clearTombstones();
+  invalidateTracksCache();
+
+  const wrongTrack = {
+    id: "gd-file_sicks_01",
+    driveFileId: "wrong_corrupted_id",
+    source: "gdrive",
+    title: "RAINBOW MAN",
+    artist: "THE YELLOW MONKEY",
+    album: "FOUR SEASONS",
+    albumArtist: "WRONG ALBUM ARTIST",
+    playCount: 15,
+    loved: true,
+    memo: "大切なメモ",
+    lyrics: "歌詞テキスト",
+    fileSize: 10000000,
+    originalName: "01 RAINBOW MAN.flac",
+    updatedAt: 1000,
+  };
+  tracksStore.set(wrongTrack.id, { ...wrongTrack });
+
+  // Drive トークンをモック登録
+  const settingsMod = await import("../js/store/settings.js");
+  await settingsMod.setSecret({ gdriveAccessToken: "mock_token" });
+  settingsMod.setPublic({ gdriveTokenExpiry: Date.now() + 3600_000 });
+
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("alt=media")) {
+        // ヘッダに埋め込みタグが無いケース -> Drive 親フォルダ構造から復元させる
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map(),
+          blob: async () => new Blob([], { type: "audio/flac" }),
+        };
+      }
+      if (u.includes("/files/file_sicks_01?")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: "file_sicks_01", name: "01 RAINBOW MAN.flac", parents: ["folder_disc1"] }),
+        };
+      }
+      if (u.includes("/files/folder_disc1?")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: "folder_disc1", name: "Disc 1", parents: ["folder_sicks"] }),
+        };
+      }
+      if (u.includes("/files/folder_sicks?")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: "folder_sicks", name: "SICKS", parents: ["folder_artist"] }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+
+    const res = await repairTracksAlbumPlacement([wrongTrack]);
+    assert.equal(res.scanned, 1);
+    assert.equal(res.repaired, 1);
+    assert.equal(res.driveIdRepaired, 1);
+    assert.equal(res.movedDetails.length, 1);
+    assert.equal(res.movedDetails[0].fromAlbum, "FOUR SEASONS");
+    assert.equal(res.movedDetails[0].toAlbum, "SICKS");
+
+    const fixed = tracksStore.get("gd-file_sicks_01");
+    assert.ok(fixed, "track must never be deleted");
+    assert.equal(fixed.driveFileId, "file_sicks_01", "corrupted driveFileId must be repaired");
+    assert.equal(fixed.album, "SICKS", "album must be restored from grandparent folder above Disc 1");
+    assert.equal(fixed.albumArtist, "THE YELLOW MONKEY", "stale wrong albumArtist must be reset to track artist");
+    assert.equal(fixed.playCount, 15, "playCount must be preserved");
+    assert.equal(fixed.loved, true, "loved must be preserved");
+    assert.equal(fixed.memo, "大切なメモ", "memo must be preserved");
+    assert.equal(fixed.lyrics, "歌詞テキスト", "lyrics must be preserved");
+    assert.ok(fixed.updatedAt > 1000, "updatedAt must be bumped for sync propagation");
   } finally {
     globalThis.fetch = origFetch;
   }
