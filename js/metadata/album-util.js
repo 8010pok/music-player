@@ -122,6 +122,7 @@ const JA_COLLATOR = typeof Intl !== "undefined" && typeof Intl.Collator === "fun
 
 let _cachedAlbumsVer = -1;
 let _cachedAlbumsLen = -1;
+let _cachedAlbumsSourceRef = null;
 let _cachedAlbumsResult = null;
 
 /**
@@ -137,6 +138,7 @@ export function getCachedAlbums(tracks, version) {
     version >= 0 &&
     _cachedAlbumsResult &&
     _cachedAlbumsVer === version &&
+    _cachedAlbumsSourceRef === tracks &&
     Array.isArray(tracks) &&
     _cachedAlbumsLen === tracks.length
   ) {
@@ -146,6 +148,7 @@ export function getCachedAlbums(tracks, version) {
   if (typeof version === "number" && version >= 0 && Array.isArray(tracks)) {
     _cachedAlbumsVer = version;
     _cachedAlbumsLen = tracks.length;
+    _cachedAlbumsSourceRef = tracks;
     _cachedAlbumsResult = result;
   }
   return result;

@@ -403,11 +403,11 @@ export async function mergeAndDeduplicate(primary, duplicate, playlists = null) 
     patch.enabled = duplicate.enabled;
     primary.enabled = duplicate.enabled;
   }
-  if (primary.keyShift === undefined && duplicate.keyShift !== undefined) {
+  if ((primary.keyShift === undefined || primary.keyShift === 0) && duplicate.keyShift !== undefined && duplicate.keyShift !== 0) {
     patch.keyShift = duplicate.keyShift;
     primary.keyShift = duplicate.keyShift;
   }
-  if (primary.gainDb === undefined && duplicate.gainDb !== undefined) {
+  if ((primary.gainDb === undefined || primary.gainDb === 0) && duplicate.gainDb !== undefined && duplicate.gainDb !== 0) {
     patch.gainDb = duplicate.gainDb;
     primary.gainDb = duplicate.gainDb;
   }
@@ -426,10 +426,6 @@ export async function mergeAndDeduplicate(primary, duplicate, playlists = null) 
   if (!primary.driveFileId && duplicate.driveFileId) {
     patch.driveFileId = duplicate.driveFileId;
     primary.driveFileId = duplicate.driveFileId;
-  }
-  if (!primary.userEdited && duplicate.userEdited) {
-    patch.userEdited = true;
-    primary.userEdited = true;
   }
 
   // 再生回数・最終再生日時は大きい方を採用
@@ -503,8 +499,10 @@ export async function mergeAndDeduplicate(primary, duplicate, playlists = null) 
       }
     }
     if (modified) {
+      const nextPl = { ...pl, trackIds: newTrackIds, updatedAt: Date.now() };
+      await savePlaylist(nextPl);
       pl.trackIds = newTrackIds;
-      await savePlaylist(pl).catch(() => {});
+      pl.updatedAt = nextPl.updatedAt;
     }
   }
 

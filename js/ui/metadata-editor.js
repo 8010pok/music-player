@@ -1939,13 +1939,13 @@ export function editAlbumMetadata(album, onUpdated) {
           else if (perTrack.artist) individualPatch.artist = perTrack.artist;
           if (perTrack.memo !== undefined) individualPatch.memo = perTrack.memo;
 
-          releaseArtwork(t.id);
           batchUpdates.push({ id: t.id, patch: individualPatch });
-          Object.assign(t, individualPatch);
         }
         await bulkUpdateTracks(batchUpdates);
-        for (const t of album.tracks) {
-          releaseArtwork(t.id);
+        for (const item of batchUpdates) {
+          const target = album.tracks.find((x) => x.id === item.id);
+          if (target) Object.assign(target, item.patch);
+          releaseArtwork(item.id);
         }
         recordLibraryModified();
         if (pendingArtworkBlob instanceof Blob) {
@@ -2622,13 +2622,13 @@ export function editSelectedTracksMetadata(tracks, onUpdated) {
           else if (perTrack.artist) individualPatch.artist = perTrack.artist;
           if (perTrack.memo !== undefined) individualPatch.memo = perTrack.memo;
 
-          releaseArtwork(t.id);
           batchUpdates.push({ id: t.id, patch: individualPatch });
-          Object.assign(t, individualPatch);
         }
         await bulkUpdateTracks(batchUpdates);
-        for (const t of tracks) {
-          releaseArtwork(t.id);
+        for (const item of batchUpdates) {
+          const target = tracks.find((x) => x.id === item.id);
+          if (target) Object.assign(target, item.patch);
+          releaseArtwork(item.id);
         }
         recordLibraryModified();
         if (pendingArtworkBlob instanceof Blob) {

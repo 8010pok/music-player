@@ -567,4 +567,110 @@ await test("repairTracksAlbumPlacement restores mixed-up albums and corrupted dr
   }
 });
 
+// 9. repairTracksAlbumPlacement protects userEdited metadata from being overwritten by raw tags or Drive folder names
+await test("repairTracksAlbumPlacement preserves userEdited album, albumArtist, trackNo, and discNo", async () => {
+  tracksStore.clear();
+  blobsStore.clear();
+  clearTombstones();
+  invalidateTracksCache();
+
+  const editedTrack = {
+    id: "gd-file_edited_01",
+    driveFileId: "file_edited_01",
+    source: "gdrive",
+    title: "My Custom Title",
+    artist: "My Artist",
+    album: "My Custom Album",
+    albumArtist: "My Album Artist",
+    trackNo: "7",
+    discNo: "2",
+    userEdited: true,
+    originalName: "01 Raw.flac",
+    updatedAt: 5000,
+  };
+  tracksStore.set(editedTrack.id, { ...editedTrack });
+
+  const settingsMod = await import("../js/store/settings.js");
+  await settingsMod.setSecret({ gdriveAccessToken: "mock_token" });
+  settingsMod.setPublic({ gdriveTokenExpiry: Date.now() + 3600_000 });
+
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("alt=media")) {
+        return { ok: true, status: 200, headers: new Map(), blob: async () => new Blob([], { type: "audio/flac" }) };
+      }
+      if (u.includes("/files/file_edited_01?")) {
+        return { ok: true, status: 200, json: async () => ({ id: "file_edited_01", name: "01 Raw.flac", parents: ["folder_raw"] }) };
+      }
+      if (u.includes("/files/folder_raw?")) {
+        return { ok: true, status: 200, json: async () => ({ id: "folder_raw", name: "RAW FOLDER NAME", parents: [] }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+
+    const res = await repairTracksAlbumPlacement([editedTrack]);
+    assert.equal(res.repaired, 0, "userEdited track with valid metadata must not be overwritten");
+    const after = tracksStore.get("gd-file_edited_01");
+    assert.equal(after.album, "My Custom Album");
+    assert.equal(after.albumArtist, "My Album Artist");
+    assert.equal(after.trackNo, "7");
+    assert.equal(after.discNo, "2");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+// 10. sync-service protects local userEdited metadata from newer unedited incoming records
+await test("importLibraryData protects local userEdited metadata against unedited incoming track", async () => {
+  tracksStore.clear();
+  playlistsStore.clear();
+  clearTombstones();
+  invalidateTracksCache();
+
+  tracksStore.set("gd-edited-sync", {
+    id: "gd-edited-sync",
+    driveFileId: "edited-sync",
+    source: "gdrive",
+    title: "Manual Title",
+    artist: "Manual Artist",
+    album: "Manual Album",
+    albumArtist: "Manual Album Artist",
+    trackNo: "3",
+    discNo: "1",
+    userEdited: true,
+    updatedAt: 1000,
+  });
+
+  await importLibraryData({
+    app: "music-player",
+    version: 4,
+    tracks: [
+      {
+        id: "gd-edited-sync",
+        driveFileId: "edited-sync",
+        source: "gdrive",
+        title: "Raw Title",
+        artist: "Raw Artist",
+        album: "Wrong Raw Album",
+        albumArtist: "Wrong Raw AA",
+        trackNo: "99",
+        discNo: "2",
+        userEdited: false,
+        updatedAt: 999999,
+      },
+    ],
+    playlists: [],
+  });
+
+  const merged = tracksStore.get("gd-edited-sync");
+  assert.equal(merged.title, "Manual Title");
+  assert.equal(merged.album, "Manual Album");
+  assert.equal(merged.albumArtist, "Manual Album Artist");
+  assert.equal(merged.trackNo, "3");
+  assert.equal(merged.discNo, "1");
+  assert.equal(merged.userEdited, true);
+});
+
 console.log(`ALL ${passed}/${passed} same-title album protection tests PASSED!`);

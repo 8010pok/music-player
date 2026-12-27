@@ -120,12 +120,14 @@ export function openBilibiliDownloadModal({ onSaved = null } = {}) {
   let currentArtworkBlob = null;
   let abortCtrl = null;
   let isBusy = false;
+  let isClosed = false;
 
   const modal = openModal({
     title: "📺 Bilibili 無変換 M4A 保存",
     body: container,
     actions: [{ label: "閉じる", onClick: () => true }],
     onClose: () => {
+      isClosed = true;
       if (abortCtrl) {
         try { abortCtrl.abort(); } catch {}
         abortCtrl = null;
@@ -282,13 +284,14 @@ export function openBilibiliDownloadModal({ onSaved = null } = {}) {
         const trackId = duplicate ? duplicate.id : `loc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
         const newTrack = {
+          ...(duplicate || {}),
           id: trackId,
           title,
           artist,
           album,
           albumArtist: artist,
           duration: candidate.duration,
-          source: "local",
+          source: duplicate?.source || "local",
           format: "m4a",
           extension: "m4a",
           mimeType: "audio/mp4",
@@ -300,6 +303,8 @@ export function openBilibiliDownloadModal({ onSaved = null } = {}) {
           loved: duplicate ? !!duplicate.loved : false,
           enabled: duplicate ? (duplicate.enabled !== false) : true,
         };
+        if (duplicate?.driveFileId) newTrack.driveFileId = duplicate.driveFileId;
+        if (duplicate?.driveFileName) newTrack.driveFileName = duplicate.driveFileName;
         if (memo) newTrack.memo = memo;
         else if (duplicate?.memo) newTrack.memo = duplicate.memo;
         if (currentArtworkBlob) newTrack.artworkBlob = currentArtworkBlob;
@@ -311,9 +316,11 @@ export function openBilibiliDownloadModal({ onSaved = null } = {}) {
           try { onSaved(newTrack); } catch {}
         }
         loadingBar.style.width = "100%";
-        try { await setQueueAndPlay([newTrack], 0); } catch {}
+        if (!isClosed) {
+          try { await setQueueAndPlay([newTrack], 0); } catch {}
+        }
         toast(downloadFile ? `「${title}」(.m4a) を端末とライブラリに保存しました` : `「${title}」(.m4a) をライブラリに追加しました`, "ok", 4000);
-        modal.close();
+        if (!isClosed) modal.close();
       };
 
       if (destination === "local") {
@@ -367,6 +374,7 @@ export function openBilibiliDownloadModal({ onSaved = null } = {}) {
       const trackId = duplicate ? duplicate.id : `gd-${uploaded.id || Date.now()}`;
 
       const newTrack = {
+        ...(duplicate || {}),
         id: trackId,
         title,
         artist,
@@ -398,9 +406,11 @@ export function openBilibiliDownloadModal({ onSaved = null } = {}) {
         try { onSaved(newTrack); } catch {}
       }
       loadingBar.style.width = "100%";
-      try { await setQueueAndPlay([newTrack], 0); } catch {}
+      if (!isClosed) {
+        try { await setQueueAndPlay([newTrack], 0); } catch {}
+      }
       toast(`「${title}」(.m4a) を Google Drive とライブラリに保存しました`, "ok", 4000);
-      modal.close();
+      if (!isClosed) modal.close();
     } catch (e) {
       abortCtrl = null;
       if (e?.name !== "AbortError") {

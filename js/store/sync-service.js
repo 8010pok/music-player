@@ -84,7 +84,7 @@ const ALLOWED_SYNC_TRACK_FIELDS = [
   "id", "title", "artist", "album", "albumArtist", "trackNo", "discNo", "year", "genre",
   "duration", "format", "extension", "bitrate", "sampleRate", "channels", "fileSize", "size",
   "originalName", "fileName", "hash", "driveFileId", "source", "memo", "loved", "playCount",
-  "lastPlayedAt", "addedAt", "updatedAt", "artworkUpdatedAt", "_noEmbeddedArt", "userEdited",
+  "lastPlayedAt", "addedAt", "updatedAt", "artworkUpdatedAt", "_noEmbeddedArt", "userEdited", "userEditedAt",
   "keyShift", "gainDb", "order", "manualOrder", "enabled", "lyrics", "syncedLyrics", "lrc",
   "normalized", "normalizedRmsDb", "normalizedPeakDb", "normalizedGainDb", "normalizedType",
   "normalizedAt", "originalRmsDb", "targetRmsDb", "originalPeakDb", "hasArtwork",
@@ -333,7 +333,7 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
       if (localTrack) {
         const localTime = localTrack.updatedAt || localTrack.addedAt || 0;
         if (tomb.deletedAt >= localTime) {
-          await deleteTrack(tomb.id).catch(() => {});
+          await deleteTrack(tomb.id, { recordTombstone: false }).catch(() => {});
           existingMap.delete(tomb.id);
           deletedCount++;
         }
@@ -426,6 +426,10 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
       }
 
       const isIncomingNewer = (incoming.updatedAt || incoming.addedAt || 0) >= (existing.updatedAt || existing.addedAt || 0);
+      // ★ ローカルが手動編集済み (userEdited: true) で受信側が未編集の場合は、
+      //   タイムスタンプに関わらずローカルの手動編集値を優先保護する
+      const protectLocalEditedMeta = Boolean(existing.userEdited && !incoming.userEdited);
+      const useIncomingMeta = !protectLocalEditedMeta && isIncomingNewer;
 
       // memo のスマートマージ: 片方に値がある場合は値がある方を優先。双方に値があり異なる場合は更新時刻が新しい方を優先
       let mergedMemo = existing.memo || "";
@@ -434,16 +438,16 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
       } else if (existing.memo && !incoming.memo) {
         mergedMemo = existing.memo;
       } else if (incoming.memo !== undefined) {
-        mergedMemo = isIncomingNewer ? incoming.memo : (existing.memo || "");
+        mergedMemo = useIncomingMeta ? incoming.memo : (existing.memo || "");
       }
 
-      // loved のスマートマージ: 更新時刻が新しい方を優先（別端末での解除も反映）
-      const mergedLoved = isIncomingNewer
+      // loved のスマートマージ: 手動編集保護が効かない場合、更新時刻が新しい方を優先（別端末での解除も反映）
+      const mergedLoved = useIncomingMeta
         ? (incoming.loved !== undefined ? !!incoming.loved : !!existing.loved)
         : (existing.loved !== undefined ? !!existing.loved : !!incoming.loved);
 
-      const pickStr = (incVal, extVal) => (isIncomingNewer ? (incVal || extVal) : (extVal || incVal));
-      const pickDef = (incVal, extVal) => (isIncomingNewer ? (incVal !== undefined ? incVal : extVal) : (extVal !== undefined ? extVal : incVal));
+      const pickStr = (incVal, extVal) => (useIncomingMeta ? (incVal || extVal) : (extVal || incVal));
+      const pickDef = (incVal, extVal) => (useIncomingMeta ? (incVal !== undefined ? incVal : extVal) : (extVal !== undefined ? extVal : incVal));
 
       // 既存曲がある場合: メタデータを安全にマージ（新しい更新時刻を優先し、ローカル新規編集の先祖返りを防止）
       // 既存の音源 Blob や artworkBlob は絶対に破壊しない！
@@ -458,9 +462,9 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
         discNo: pickStr(incoming.discNo, existing.discNo),
         year: pickStr(incoming.year, existing.year),
         genre: pickStr(incoming.genre, existing.genre),
-        userEdited: pickDef(incoming.userEdited, existing.userEdited),
+        userEdited: Boolean(existing.userEdited || incoming.userEdited),
         loved: mergedLoved,
-        order: isIncomingNewer
+        order: useIncomingMeta
           ? (typeof incoming.order === "number" ? incoming.order : existing.order)
           : (typeof existing.order === "number" ? existing.order : incoming.order),
         enabled: pickDef(incoming.enabled, existing.enabled !== undefined ? existing.enabled : true),
@@ -473,43 +477,43 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
       if (incoming.keyShift !== undefined) {
         if (incoming.keyShift !== 0 && (!existing.keyShift || existing.keyShift === 0)) {
           merged.keyShift = incoming.keyShift;
-        } else if (isIncomingNewer) {
+        } else if (useIncomingMeta) {
           merged.keyShift = incoming.keyShift;
         }
       }
       if (incoming.gainDb !== undefined) {
         if (incoming.gainDb !== 0 && (!existing.gainDb || existing.gainDb === 0)) {
           merged.gainDb = incoming.gainDb;
-        } else if (isIncomingNewer) {
+        } else if (useIncomingMeta) {
           merged.gainDb = incoming.gainDb;
         }
       }
-      if (incoming.hasArtwork !== undefined && (isIncomingNewer || existing.hasArtwork === undefined)) {
+      if (incoming.hasArtwork !== undefined && (useIncomingMeta || existing.hasArtwork === undefined)) {
         merged.hasArtwork = incoming.hasArtwork;
       }
 
       // 歌詞も同期
-      if (incoming.lyrics && (!existing.lyrics || isIncomingNewer)) {
+      if (incoming.lyrics && (!existing.lyrics || useIncomingMeta)) {
         merged.lyrics = incoming.lyrics;
       }
 
       // 音量ノーマライズ詳細情報の同期（新しい更新または未設定側のみ反映）
-      if (incoming.normalized !== undefined && (isIncomingNewer || existing.normalized === undefined)) merged.normalized = incoming.normalized;
-      if (incoming.normalizedGainDb !== undefined && (isIncomingNewer || existing.normalizedGainDb === undefined)) merged.normalizedGainDb = incoming.normalizedGainDb;
-      if (incoming.originalRmsDb !== undefined && (isIncomingNewer || existing.originalRmsDb === undefined)) merged.originalRmsDb = incoming.originalRmsDb;
-      if (incoming.targetRmsDb !== undefined && (isIncomingNewer || existing.targetRmsDb === undefined)) merged.targetRmsDb = incoming.targetRmsDb;
-      if (incoming.originalPeakDb !== undefined && (isIncomingNewer || existing.originalPeakDb === undefined)) merged.originalPeakDb = incoming.originalPeakDb;
+      if (incoming.normalized !== undefined && (useIncomingMeta || existing.normalized === undefined)) merged.normalized = incoming.normalized;
+      if (incoming.normalizedGainDb !== undefined && (useIncomingMeta || existing.normalizedGainDb === undefined)) merged.normalizedGainDb = incoming.normalizedGainDb;
+      if (incoming.originalRmsDb !== undefined && (useIncomingMeta || existing.originalRmsDb === undefined)) merged.originalRmsDb = incoming.originalRmsDb;
+      if (incoming.targetRmsDb !== undefined && (useIncomingMeta || existing.targetRmsDb === undefined)) merged.targetRmsDb = incoming.targetRmsDb;
+      if (incoming.originalPeakDb !== undefined && (useIncomingMeta || existing.originalPeakDb === undefined)) merged.originalPeakDb = incoming.originalPeakDb;
 
       // 評価・コメント・更新時刻
       if (incoming.rating !== undefined) {
         if (incoming.rating > 0 && (!existing.rating || existing.rating === 0)) {
           merged.rating = incoming.rating;
-        } else if (isIncomingNewer) {
+        } else if (useIncomingMeta) {
           merged.rating = incoming.rating;
         }
       }
       if (incoming.comments !== undefined) {
-        merged.comments = isIncomingNewer ? incoming.comments : (existing.comments || incoming.comments);
+        merged.comments = useIncomingMeta ? incoming.comments : (existing.comments || incoming.comments);
       }
       if (incoming.userEditedAt) {
         merged.userEditedAt = Math.max(existing.userEditedAt || 0, incoming.userEditedAt || 0);
@@ -596,10 +600,14 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
         delete newTrack.artworkDataUrl;
       }
       if (!newTrack.updatedAt) {
-        newTrack.updatedAt = newTrack.addedAt || Date.now();
+        newTrack.updatedAt = newTrack.addedAt || 0;
       }
       existingMap.set(newTrack.id, newTrack);
       matchedExistingIds.add(newTrack.id);
+      const newDriveId = getSyncDriveId(newTrack);
+      if (newDriveId && !existingByDriveIdMap.has(newDriveId)) {
+        existingByDriveIdMap.set(newDriveId, newTrack);
+      }
       tracksToPut.push({ track: newTrack });
       addedCount++;
     }
@@ -614,7 +622,7 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
   if (deleteMissing) {
     for (const existing of existingTracks) {
       if (!incomingIds.has(existing.id)) {
-        await deleteTrack(existing.id).catch(() => {});
+        await deleteTrack(existing.id, { recordTombstone: false }).catch(() => {});
         deletedCount++;
       }
     }
@@ -630,7 +638,7 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
     for (const tomb of allTombstones) {
       if (tomb.type === "playlist") {
         if (existingPlMap.has(tomb.id)) {
-          await deletePlaylist(tomb.id).catch(() => {});
+          await deletePlaylist(tomb.id, { recordTombstone: false }).catch(() => {});
           existingPlMap.delete(tomb.id);
         }
       }
@@ -641,13 +649,13 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
       if (isTombstoned(pl.id, pl.updatedAt || pl.createdAt || 0, "playlist")) continue;
 
       const curPl = existingPlMap.get(pl.id);
-      if (!curPl || (pl.updatedAt || 0) >= (curPl.updatedAt || 0)) {
+      if (!curPl || (pl.updatedAt || 0) > (curPl.updatedAt || 0)) {
         const cleanPl = {
           id: String(pl.id),
           name: String(pl.name),
           trackIds: Array.isArray(pl.trackIds) ? pl.trackIds.filter((tid) => typeof tid === "string") : [],
           createdAt: typeof pl.createdAt === "number" ? pl.createdAt : Date.now(),
-          updatedAt: typeof pl.updatedAt === "number" ? pl.updatedAt : Date.now(),
+          updatedAt: typeof pl.updatedAt === "number" ? pl.updatedAt : (typeof pl.createdAt === "number" ? pl.createdAt : 0),
         };
         await savePlaylist(cleanPl);
         playlistsCount++;

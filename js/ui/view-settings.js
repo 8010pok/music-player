@@ -17,7 +17,7 @@
 import { APP_VERSION, CACHE_VERSION } from "../version.js";
 import { appState } from "../state.js";
 import { getPublic, setPublic, getSecret, clearSecret, clearPublic, classifyAuth } from "../store/settings.js";
-import { clearTombstones } from "../store/tombstone.js";
+import { clearTombstones, getTombstones } from "../store/tombstone.js";
 import { prepareAuthorization, completeAuthorization, setReadOnlyKey, signOut, checkReadOnlyKey, verifySession, getAuth } from "../lastfm/auth.js";
 import { connectListenBrainz, disconnectListenBrainz, getLastLbDiag } from "../listenbrainz/listenbrainz.js";
 import { count as queueCount, wipeQueue } from "../store/queue-db.js";
@@ -1007,6 +1007,7 @@ export async function mount(root) {
   if (refs.btnDedupClean) {
     refs.btnDedupClean.addEventListener("click", async () => {
       const totalDups = foundDuplicateGroups.reduce((acc, g) => acc + g.duplicates.length, 0);
+      if (totalDups === 0) return;
       const yes = await confirm(
         `${totalDups} 曲の重複楽曲を削除して統合しますか？\n（メモ・お気に入り・再生回数・歌詞は保護され、1曲に引き継がれます）`,
         { danger: true, okLabel: "重複を削除" }
@@ -1018,10 +1019,7 @@ export async function mount(root) {
       toast("重複楽曲を統合・削除中…", "info");
       try {
         const res = await cleanDuplicateTracks();
-        toast(`${res.removedCount} 曲の重複を削除・統合しました`, "ok");
-        if (refs.dedupScanStatus) {
-          refs.dedupScanStatus.innerHTML = `✅ ${res.removedCount} 曲の重複を削除・統合しました。ライブラリが整理されました。`;
-        }
+        toast(`${res.removedCount} 曲の重複を削除・統合しました`, "ok", 5000);
         refs.btnDedupClean.style.display = "none";
         foundDuplicateGroups = [];
         remount();
@@ -1034,28 +1032,31 @@ export async function mount(root) {
   }
 
   if (refs.btnRepairAlbums) {
+    let repairBusy = false;
     refs.btnRepairAlbums.addEventListener("click", async () => {
-      const allTracks = await getAllTracks().catch(() => []);
-      if (allTracks.length === 0) {
-        toast("ライブラリに曲がありません", "info");
-        return;
-      }
-      const yes = await confirm(
-        `全 ${allTracks.length} 曲の埋め込みタグおよび Google Drive の元フォルダ構造を読み直し、別のアルバムへ混ざってしまった曲を元のアルバムへ戻します。\n（※曲の削除は一切行いません。再生回数・お気に入り・メモ・プレイリストはすべて保持されます）`,
-        { okLabel: "全アルバムを自動修復", danger: false }
-      );
-      if (!yes) return;
-
+      if (repairBusy) return;
+      repairBusy = true;
       refs.btnRepairAlbums.disabled = true;
-      refs.btnRepairAlbums.textContent = "修復中…";
-      if (refs.albumRepairStatus) refs.albumRepairStatus.textContent = `修復中 0 / ${allTracks.length}…`;
       try {
+        const allTracks = await getAllTracks().catch(() => []);
+        if (allTracks.length === 0) {
+          toast("ライブラリに曲がありません", "info");
+          return;
+        }
+        const yes = await confirm(
+          `全 ${allTracks.length} 曲の埋め込みタグおよび Google Drive の元フォルダ構造を読み直し、別のアルバムへ混ざってしまった曲を元のアルバムへ戻します。\n（※手動編集済みの曲は上書きされません。曲の削除は一切行いません）`,
+          { okLabel: "全アルバムを自動修復", danger: false }
+        );
+        if (!yes) return;
+
+        refs.btnRepairAlbums.textContent = "修復中…";
+        if (refs.albumRepairStatus) refs.albumRepairStatus.textContent = `修復中 0 / ${allTracks.length}…`;
         const res = await repairTracksAlbumPlacement(allTracks, {
           onProgress: (cur, tot) => {
             if (refs.albumRepairStatus) refs.albumRepairStatus.textContent = `修復中 ${cur} / ${tot}…`;
           },
         });
-        const movedCount = res.movedDetails.length;
+        const movedCount = Array.isArray(res?.movedDetails) ? res.movedDetails.length : 0;
         const msg = movedCount > 0
           ? `✅ ${movedCount} 曲を元のアルバムへ戻しました（合計 ${res.repaired} 曲修復 / 失敗 ${res.failed} 件）`
           : (res.repaired > 0
@@ -1063,18 +1064,31 @@ export async function mount(root) {
             : `✅ 全 ${res.scanned} 曲を確認しました（ズレている曲はありませんでした）`);
         if (refs.albumRepairStatus) refs.albumRepairStatus.textContent = msg;
         toast(msg, "ok", 6000);
-        const latestTracks = await getAllTracks().catch(() => []);
-        if (appState && typeof appState.setTracks === "function") {
-          appState.setTracks(latestTracks);
-        }
       } catch (err) {
         const errMsg = `修復エラー: ${err?.message || err}`;
         if (refs.albumRepairStatus) refs.albumRepairStatus.textContent = `⚠️ ${errMsg}`;
         toast(errMsg, "err", 5000);
       } finally {
+        repairBusy = false;
         refs.btnRepairAlbums.disabled = false;
         refs.btnRepairAlbums.textContent = "🔧 全アルバム分類を自動修復";
       }
+    });
+  }
+
+  if (refs.btnClearTombstones) {
+    refs.btnClearTombstones.addEventListener("click", async () => {
+      const count = getTombstones().length;
+      const yes = await confirm(
+        `端末に保存されている過去の削除履歴（Tombstone）${count} 件をクリアしますか？\n過去の不具合で記録された削除履歴によって同期のたびに曲が消えるのを防げます。\n（※現在の曲・プレイリスト・お気に入り・メタデータは一切消えません）`,
+        { okLabel: "削除履歴をクリア", danger: false }
+      );
+      if (!yes) return;
+      clearTombstones();
+      if (refs.tombstoneStatus) {
+        refs.tombstoneStatus.textContent = "✅ 過去の削除履歴をクリアしました（現在 0 件）";
+      }
+      toast("過去の削除履歴をクリアしました。消えていた曲を Drive から再追加しても同期で消えません", "ok", 5000);
     });
   }
 
@@ -1480,12 +1494,24 @@ function render(pub, authMode, qCount, isIOS, outputSupported, outputDevices, dr
           <div>
             <div class="label">混ざったアルバム分類を元の状態へ自動修復</div>
             <div class="help">
-              別のアルバムへ混ざってしまった曲について、音源本体の埋め込みタグと Google Drive の元フォルダ構造を読み直し、本来のアルバムへ戻します（曲の削除は一切行いません）。
+              別のアルバムへ混ざってしまった曲について、音源本体の埋め込みタグと Google Drive の元フォルダ構造を読み直し、本来のアルバムへ戻します（<strong>手動編集済みの曲は保護され、上書きされません</strong>。曲の削除も一切行いません）。
             </div>
             <div id="album-repair-status" style="font-size: 12px; color: var(--fg-muted); margin-top: 8px;"></div>
           </div>
           <div>
             <button class="btn primary" id="btn-repair-albums" style="white-space:nowrap;">🔧 全アルバム分類を自動修復</button>
+          </div>
+        </div>
+        <div class="settings-row">
+          <div>
+            <div class="label">過去の削除履歴 (Tombstone) をクリア</div>
+            <div class="help">
+              過去の不具合で記録された削除履歴が原因で、同期のたびに曲が勝手に消えてしまう場合に使用します（現在の曲やメタデータは消えません）。
+            </div>
+            <div id="tombstone-status" style="font-size: 12px; color: var(--fg-muted); margin-top: 8px;">現在の削除履歴: ${getTombstones().length} 件</div>
+          </div>
+          <div>
+            <button class="btn" id="btn-clear-tombstones" style="white-space:nowrap;">♻️ 削除履歴をクリア</button>
           </div>
         </div>
         <div class="settings-row">
@@ -1769,6 +1795,8 @@ function collect(root) {
     driveSyncStatus: root.querySelector("#drive-sync-status"),
     btnRepairAlbums: root.querySelector("#btn-repair-albums"),
     albumRepairStatus: root.querySelector("#album-repair-status"),
+    btnClearTombstones: root.querySelector("#btn-clear-tombstones"),
+    tombstoneStatus: root.querySelector("#tombstone-status"),
     btnDedupScan: root.querySelector("#btn-dedup-scan"),
     btnDedupClean: root.querySelector("#btn-dedup-clean"),
     dedupScanStatus: root.querySelector("#dedup-scan-status"),

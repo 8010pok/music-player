@@ -8,7 +8,7 @@
  */
 
 import { getPublic, setPublic, getSecret, setSecret } from "../store/settings.js";
-import { putTrack, getTrack, getAllTracks, getBlob, updateTrack, deleteCachedBlob } from "../store/library-db.js";
+import { putTrack, getTrack, getAllTracks, getBlob, hasCachedBlob, updateTrack, deleteCachedBlob } from "../store/library-db.js";
 import { extractMetadata, readDurationViaAudio } from "../metadata/index.js";
 import { formatFromName, mimeFromName } from "../metadata/util.js";
 import { openModal, toast, escapeHtml, escapeAttr } from "../ui/components.js";
@@ -993,10 +993,10 @@ export async function listDriveItems({ folderId = "root", query = "", pageToken 
   let q = "trashed = false";
   if (query.trim()) {
     const clean = escapeDriveQueryLiteral(query.trim());
-    q += ` and name contains '${clean}' and (mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
+    q += ` and name contains '${clean}' and (mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
   } else {
     const safeFolderId = assertValidDriveFolderId(folderId);
-    q += ` and '${safeFolderId}' in parents and (mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
+    q += ` and '${safeFolderId}' in parents and (mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
   }
 
   let url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=${pageSize}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)&orderBy=folder,name`;
@@ -1213,7 +1213,7 @@ export async function fetchFolderAudioFilesRecursive(
       }
 
       const safeCurFolderId = assertValidDriveFolderId(curFolderId);
-      const q = `trashed = false and '${safeCurFolderId}' in parents and (mimeType = 'application/vnd.google-apps.folder' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
+      const q = `trashed = false and '${safeCurFolderId}' in parents and (mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
       let url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=100&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,shortcutDetails)&orderBy=folder,name`;
       if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
 
@@ -2492,13 +2492,17 @@ export function buildDriveTrackRecord({
   } else if (validTargetAlbum && !targetOnlyIfMissing) {
     // 明示的強制 importTarget (新規曲、または既存曲で userEdited: false)
     album = validTargetAlbum;
-    albumArtist = validTargetAlbumArtist != null ? validTargetAlbumArtist : "";
+    albumArtist = (validTargetAlbumArtist != null && validTargetAlbumArtist !== "")
+      ? validTargetAlbumArtist
+      : ((existing && existing.albumArtist) || "");
     albumDecisionSource = "import_target";
   } else if (validMetaAlbum) {
     // 埋め込みタグ（元のアルバム情報を最優先保護）
     album = validMetaAlbum;
+    const rawMetaAA = extractedMeta && typeof extractedMeta.albumArtist === "string" ? extractedMeta.albumArtist.trim() : "";
+    const validMetaAlbumArtist = rawMetaAA && !isPlaceholderArtist(rawMetaAA) && !isNumeric(rawMetaAA) ? rawMetaAA : "";
     const albumChangedFromExisting = Boolean(validExistingAlbum && validExistingAlbum !== validMetaAlbum);
-    albumArtist = (extractedMeta && extractedMeta.albumArtist)
+    albumArtist = validMetaAlbumArtist
       || (albumChangedFromExisting ? (validMetaArtist || "") : ((existing && existing.albumArtist) || ""));
     albumDecisionSource = "embedded_tag";
   } else if (existing && validExistingAlbum) {
@@ -3076,11 +3080,14 @@ export async function repairTracksAlbumPlacement(tracks, { onProgress = null } =
         }
       }
 
-      // 2. 音源本体の埋め込みタグを再取得（ローカルキャッシュ優先、未キャッシュ Drive 曲は先頭 1.5MB ヘッダ取得）
+      // 2. 音源本体の埋め込みタグを再取得（ローカルキャッシュ済みの時のみ getBlob、未キャッシュ Drive 曲は先頭 1.5MB ヘッダのみ取得）
       let extractedMeta = null;
       let blob = null;
       try {
-        blob = await getBlob(track.id);
+        const isLocallyCached = isGd ? await hasCachedBlob(track.id).catch(() => false) : true;
+        if (isLocallyCached) {
+          blob = await getBlob(track.id);
+        }
       } catch {}
       const fileHintName = track.originalName || `${track.title || "audio"}.${track.format || "mp3"}`;
       if (blob && blob.size > 0) {
@@ -3119,30 +3126,35 @@ export async function repairTracksAlbumPlacement(tracks, { onProgress = null } =
       const curAlbum = cleanStr(track.album);
       const curAlbumArtist = cleanStr(track.albumArtist);
       const curArtist = cleanStr(track.artist);
+      const isUserEdited = Boolean(track.userEdited);
+      const curAlbumIsEmptyOrInvalid = !curAlbum || isInvalidDriveAlbum(curAlbum);
+      const curAlbumArtistIsEmpty = !curAlbumArtist || isPlaceholderArtist(curAlbumArtist) || isNumeric(curAlbumArtist);
+      const curArtistIsEmpty = !curArtist || isPlaceholderArtist(curArtist) || isNumeric(curArtist);
 
-      if (targetAlbum && targetAlbum !== curAlbum) {
+      // ★ 手動編集済み (userEdited: true) の曲は、空・不正プレースホルダーの補完以外では絶対に上書きしない
+      if (targetAlbum && targetAlbum !== curAlbum && (!isUserEdited || curAlbumIsEmptyOrInvalid)) {
         patch.album = targetAlbum;
         // 元のアルバムへ戻す際、誤って上書きされていた albumArtist も正しいアーティストへ戻す
         if (validMetaAlbumArtist) {
           patch.albumArtist = validMetaAlbumArtist;
         } else if (validMetaArtist) {
           patch.albumArtist = validMetaArtist;
-        } else if (curArtist && !isPlaceholderArtist(curArtist)) {
+        } else if (curArtist && !isPlaceholderArtist(curArtist) && !isNumeric(curArtist)) {
           patch.albumArtist = curArtist;
-        } else {
-          patch.albumArtist = "";
+        } else if (!curAlbumArtist || isPlaceholderArtist(curAlbumArtist) || isNumeric(curAlbumArtist)) {
+          patch.albumArtist = (!isPlaceholderArtist(curArtist) && !isNumeric(curArtist)) ? curArtist : "";
         }
-      } else if (validMetaAlbumArtist && validMetaAlbumArtist !== curAlbumArtist) {
+      } else if (validMetaAlbumArtist && validMetaAlbumArtist !== curAlbumArtist && (!isUserEdited || curAlbumArtistIsEmpty)) {
         patch.albumArtist = validMetaAlbumArtist;
       }
 
-      if (validMetaArtist && (isPlaceholderArtist(curArtist) || !curArtist)) {
+      if (validMetaArtist && curArtistIsEmpty) {
         patch.artist = validMetaArtist;
       }
-      if (extractedMeta?.trackNo && String(extractedMeta.trackNo) !== String(track.trackNo || "")) {
+      if (extractedMeta?.trackNo && String(extractedMeta.trackNo) !== String(track.trackNo || "") && (!isUserEdited || !cleanStr(track.trackNo))) {
         patch.trackNo = String(extractedMeta.trackNo);
       }
-      if (extractedMeta?.discNo && String(extractedMeta.discNo) !== String(track.discNo || "")) {
+      if (extractedMeta?.discNo && String(extractedMeta.discNo) !== String(track.discNo || "") && (!isUserEdited || !cleanStr(track.discNo))) {
         patch.discNo = String(extractedMeta.discNo);
       }
       if (extractedMeta?.year && !track.year) {

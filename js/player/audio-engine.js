@@ -2561,9 +2561,10 @@ export async function attemptCachedBlobRecovery(session, track, myAttemptId, tri
                 if (!isGarbage) {
                   const detectedMime = detectAudioMimeFromMagic(head) || resolvePlayableAudioMime(track);
                   const cleanBlob = new Blob([ab], { type: detectedMime });
+                  try { cleanBlob._detachedInMemory = true; } catch {}
                   putMemoryBlob(track.id, cleanBlob);
                   if (freshBlob.type !== detectedMime) {
-                    saveBlob(track.id, cleanBlob).catch(() => {});
+                    await saveBlob(track.id, cleanBlob).catch(() => {});
                   }
                   if (session !== activePlaybackSession || (myAttemptId && myAttemptId !== state.currentPlayAttemptId)) {
                     return false;
@@ -2616,6 +2617,10 @@ function handlePlaybackFinalFailure(attemptId, track, error, extra = {}) {
   clearPlayingWatchdog();
   if (attemptId && attemptId !== state.currentPlayAttemptId) return;
   state.transitioning = false;
+  if (state.cachedBlobRecoveryTrackId === track?.id) {
+    state.cachedBlobRecoveryTrackId = null;
+    state.cachedBlobRecoveryStage = 0;
+  }
   appState.set({ isPlaying: false, loadingTrackId: null, playbackStatus: "error" });
   if (navigator.mediaSession) {
     try { navigator.mediaSession.playbackState = track ? "paused" : "none"; } catch {}
@@ -2705,7 +2710,10 @@ function startPlayingWatchdog(attemptId, track, startTime, isDirectStream) {
         } catch (_) {}
       } else if (track?.id) {
         try {
-          const b = await getBlob(track.id);
+          let b = await getBlob(track.id);
+          if (b && isCachedBlobSuspect(b, track)) {
+            b = await detachIdbBlobForPlayback(b, track);
+          }
           if (b) retryUrl = createPlayableBlobUrl(b, track);
         } catch (_) {}
       }
@@ -2719,7 +2727,15 @@ function startPlayingWatchdog(attemptId, track, startTime, isDirectStream) {
         curEl.src = retryUrl;
         try { curEl.load(); } catch {}
         if (startTime > 0) {
-          try { curEl.currentTime = startTime; } catch {}
+          if (curEl.readyState >= 1) {
+            try { curEl.currentTime = startTime; } catch {}
+          } else {
+            const onMetaSeek = () => {
+              if (state.currentPlayAttemptId !== newAttemptId || state.userPausedExplicitly) return;
+              try { curEl.currentTime = startTime; } catch {}
+            };
+            curEl.addEventListener("loadedmetadata", onMetaSeek, { once: true });
+          }
         }
         startPlayingWatchdog(newAttemptId, track, startTime, isDirectStream);
         try {
@@ -2951,6 +2967,7 @@ export function attachElementListeners(el) {
     logPlaybackEvent("error", { targetEl: curAudio, error: curAudio?.error });
     if (!isFromActive(e)) return;
     clearPlayingWatchdog();
+    if (isAudioElementPlayingSilentPrimer(curAudio)) return;
     const cur = appState.get().currentTrack;
     console.warn("[audio-engine] audio error", e, curAudio?.error);
 

@@ -123,7 +123,7 @@ runTest("audio-engine.js & mini-player.js: アルバム名 Google Drive や不�
 
 runTest("library-db.js & view-library.js: ingestFile および ensureTrackMetadataInBackground で artworkDataUrl が保存・補完される", () => {
   const vlCode = fs.readFileSync(path.join(__dirname, "../js/ui/view-library.js"), "utf8");
-  assert.match(vlCode, /artworkDataUrl:\s*meta\.artworkDataUrl\s*\|\|\s*\(existing\s*&&\s*existing\.artworkDataUrl\)\s*\|\|\s*"",/);
+  assert.match(vlCode, /artworkDataUrl:\s*(?:hasUserArt\s*\?\s*\(existing\.artworkDataUrl\s*\|\|\s*""\)\s*:\s*\()?meta\.artworkDataUrl\s*\|\|\s*\(existing\s*&&\s*existing\.artworkDataUrl\)\s*\|\|\s*""\)?,/);
 
   const ldbCode = fs.readFileSync(path.join(__dirname, "../js/store/library-db.js"), "utf8");
   assert.match(ldbCode, /patch\.artworkDataUrl = await blobToDataUrl\(track\.artworkBlob, 500\);/);

@@ -310,30 +310,29 @@ function ensureTrackMetadataInBackground(id, blob, extraPatch = null) {
           if (meta.year && meta.year !== track.year) patch.year = meta.year;
           if (meta.genre && meta.genre !== track.genre) patch.genre = meta.genre;
           if (!track._metaParsed) patch._metaParsed = true;
-        } else {
-          if (isPlaceholderArtistVal && validArtist && validArtist !== track.artist) patch.artist = validArtist;
-          if (isPlaceholderAlbum && validAlbum && validAlbum !== track.album) patch.album = validAlbum;
         }
 
-        // アートワークは userEdited (他端末からの同期後など) であっても未保持なら音源から補完する
-        if (meta.artworkBlob && !track.artworkBlob) patch.artworkBlob = meta.artworkBlob;
-        if (meta.artworkDataUrl && !track.artworkDataUrl) {
-          patch.artworkDataUrl = meta.artworkDataUrl;
-        } else if ((meta.artworkBlob || track.artworkBlob) && !track.artworkDataUrl && !patch.artworkDataUrl) {
-          try {
-            const { blobToDataUrl } = await import("../metadata/util.js");
-            patch.artworkDataUrl = await blobToDataUrl(patch.artworkBlob || track.artworkBlob, 500);
-          } catch (_) {}
-        }
-        if (!track.artworkBlob && !track.artworkDataUrl && !meta.artworkBlob && !meta.artworkDataUrl) {
-          patch._noEmbeddedArt = true;
+        // アートワークは userEdited (他端末からの同期後など) であっても未保持かつ明示削除でないなら音源から補完する
+        if (!track._noEmbeddedArt) {
+          if (meta.artworkBlob && !track.artworkBlob) patch.artworkBlob = meta.artworkBlob;
+          if (meta.artworkDataUrl && !track.artworkDataUrl) {
+            patch.artworkDataUrl = meta.artworkDataUrl;
+          } else if ((meta.artworkBlob || track.artworkBlob) && !track.artworkDataUrl && !patch.artworkDataUrl) {
+            try {
+              const { blobToDataUrl } = await import("../metadata/util.js");
+              patch.artworkDataUrl = await blobToDataUrl(patch.artworkBlob || track.artworkBlob, 500);
+            } catch (_) {}
+          }
+          if (!track.artworkBlob && !track.artworkDataUrl && !meta.artworkBlob && !meta.artworkDataUrl) {
+            patch._noEmbeddedArt = true;
+          }
         }
 
         // ★ 0:39 固定バグなどの不正確な再生時間も、実ファイルからの duration で上書き修正する
         if (duration && duration > 0 && (!track.duration || track.duration <= 0 || suspectDuration || Math.abs(duration - track.duration) > 2)) {
           patch.duration = duration;
         }
-      } else if (missingDataUrl && track.artworkBlob) {
+      } else if (missingDataUrl && track.artworkBlob && !track._noEmbeddedArt) {
         // パース不要だが artworkDataUrl がまだ生成されていない場合、Base64 Data URL を生成して補完
         try {
           const { blobToDataUrl } = await import("../metadata/util.js");
@@ -342,7 +341,7 @@ function ensureTrackMetadataInBackground(id, blob, extraPatch = null) {
       }
 
       if (Object.keys(patch).length > 0) {
-        await updateTrack(id, patch);
+        await updateTrack(id, patch, { skipUpdatedAtBump: true });
       }
     } catch (e) {
       console.warn("[library-db] メタデータ自動補完スキップ:", e);
@@ -380,8 +379,8 @@ export function putTrack(track, blob) {
       tx.onabort = () => reject(tx.error || new Error("IndexedDB library write failed/aborted"));
     });
   }).catch((err) => {
-    // artworkBlob が GC/失効または容量圧迫を起こしている場合のフォールバック: artworkBlob を除いて再保存
-    if (cleanTrack && cleanTrack.artworkBlob) {
+    // artworkBlob が DataCloneError (GC/失効) を起こしている場合のみ artworkBlob を除いて再保存
+    if (err && err.name === "DataCloneError" && cleanTrack && cleanTrack.artworkBlob) {
       const stripped = { ...cleanTrack, artworkBlob: null };
       return withWriteRetry(async () => {
         const db = await openDb();
@@ -390,6 +389,7 @@ export function putTrack(track, blob) {
         if (blob) tx.objectStore("blobs").put({ id: stripped.id, blob });
         return new Promise((resolve, reject) => {
           tx.oncomplete = () => {
+            if (stripped && stripped.id && blob) putMemoryBlob(stripped.id, blob);
             _cacheUpsertTracks([stripped]);
             notifyTrackUpdated(stripped, stripped);
             notifyLibraryMutated("track:put", stripped);
@@ -428,14 +428,16 @@ export function bulkPutTracks(items) {
       }
       try {
         trackStore.put(clean);
-      } catch (_) {
-        clean.artworkBlob = null;
-        trackStore.put(clean);
+      } catch (putErr) {
+        if (putErr && putErr.name === "DataCloneError" && clean.artworkBlob) {
+          clean.artworkBlob = null;
+          trackStore.put(clean);
+        } else {
+          throw putErr;
+        }
       }
       if (item.blob) {
-        try {
-          blobStore.put({ id: clean.id, blob: item.blob });
-        } catch (_) {}
+        blobStore.put({ id: clean.id, blob: item.blob });
       }
       savedTracks.push(clean);
     }
@@ -458,8 +460,11 @@ export function bulkPutTracks(items) {
   }));
 
   return withWriteRetry(() => runBatch(false)).catch((err) => {
-    console.warn("[library-db] bulkPutTracks 通常保存失敗、artworkBlob 除去フォールバックを実行:", err);
-    return withWriteRetry(() => runBatch(true));
+    if (err && err.name === "DataCloneError") {
+      console.warn("[library-db] bulkPutTracks DataCloneError、artworkBlob 除去フォールバックを実行:", err);
+      return withWriteRetry(() => runBatch(true));
+    }
+    throw err;
   });
 }
 
@@ -886,7 +891,7 @@ export async function countTracks() {
  * store.put() が InvalidStateError になるケースがある。
  * get の onsuccess 内で put を同期的に呼び出すことで防ぐ。
  */
-export function updateTrack(id, patch) {
+export function updateTrack(id, patch, { skipUpdatedAtBump = false } = {}) {
   const runUpdate = (stripBlob) => openDb().then((db) => new Promise((resolve, reject) => {
     const tx = db.transaction("tracks", "readwrite");
     const store = tx.objectStore("tracks");
@@ -896,7 +901,11 @@ export function updateTrack(id, patch) {
       const cur = req.result;
       if (!cur) { resolve(undefined); return; }
       Object.assign(cur, patch);
-      cur.updatedAt = patch.updatedAt || Date.now();
+      if (!skipUpdatedAtBump) {
+        cur.updatedAt = patch.updatedAt || Date.now();
+      } else if (!cur.updatedAt) {
+        cur.updatedAt = cur.addedAt || 0;
+      }
       const clean = sanitizeRecordForIdb(cur);
       if (stripBlob) {
         clean.artworkBlob = null;
@@ -905,9 +914,12 @@ export function updateTrack(id, patch) {
       try {
         store.put(clean);
       } catch (putErr) {
-        // 同期的な DataCloneError 等の場合は artworkBlob を除去して即座に再 put
-        clean.artworkBlob = null;
-        store.put(clean);
+        if (putErr && putErr.name === "DataCloneError" && clean.artworkBlob) {
+          clean.artworkBlob = null;
+          store.put(clean);
+        } else {
+          throw putErr;
+        }
       }
     };
     req.onerror = () => reject(req.error);
@@ -915,7 +927,9 @@ export function updateTrack(id, patch) {
       if (updated) {
         _cacheUpsertTracks([updated]);
         notifyTrackUpdated(updated, patch);
-        notifyLibraryMutated("track:update", { id, patch });
+        if (!skipUpdatedAtBump) {
+          notifyLibraryMutated("track:update", { id, patch });
+        }
       }
       resolve(updated);
     };
@@ -924,8 +938,11 @@ export function updateTrack(id, patch) {
   }));
 
   return withWriteRetry(() => runUpdate(false)).catch((err) => {
-    console.warn("[library-db] updateTrack 通常保存失敗、artworkBlob 除去フォールバックを実行:", id, err);
-    return withWriteRetry(() => runUpdate(true));
+    if (err && err.name === "DataCloneError") {
+      console.warn("[library-db] updateTrack DataCloneError、artworkBlob 除去フォールバックを実行:", id, err);
+      return withWriteRetry(() => runUpdate(true));
+    }
+    throw err;
   });
 }
 
@@ -934,8 +951,8 @@ export function updateTrack(id, patch) {
  *   - 従来は N 曲分の updateTrack をループで N 回別々の readwrite トランザクションとして発行していたため、
  *     iOS Safari 等でトランザクション競合や DataCloneError / abort が起きやすく「IndexedDB library write failed/aborted」
  *     の原因になっていた。
- *   - 単一トランザクションにまとめることで N→1 トランザクションに削減し、万一 Blob クローンエラーや容量不足が
- *     発生しても自動で artworkBlob を整理して確実に保存を完了させる。
+ *   - 単一トランザクションにまとめることで N→1 トランザクションに削減し、万一 Blob クローンエラーが発生しても
+ *     自動で artworkBlob を整理して確実に保存を完了させる。
  * @param {Array<{ id: string, patch: object, onlyIfNotUserEdited?: boolean }>} updates
  * @returns {Promise<Array<object>>}
  */
@@ -964,9 +981,13 @@ export function bulkUpdateTracks(updates) {
         }
         try {
           store.put(clean);
-        } catch (_) {
-          clean.artworkBlob = null;
-          store.put(clean);
+        } catch (putErr) {
+          if (putErr && putErr.name === "DataCloneError" && clean.artworkBlob) {
+            clean.artworkBlob = null;
+            store.put(clean);
+          } else {
+            throw putErr;
+          }
         }
         updatedList.push({ track: clean, patch: item.patch });
       };
@@ -987,8 +1008,11 @@ export function bulkUpdateTracks(updates) {
   }));
 
   return withWriteRetry(() => runBatch(false)).catch((err) => {
-    console.warn("[library-db] bulkUpdateTracks 通常保存失敗、artworkBlob 除去フォールバックを実行:", err);
-    return withWriteRetry(() => runBatch(true));
+    if (err && err.name === "DataCloneError") {
+      console.warn("[library-db] bulkUpdateTracks DataCloneError、artworkBlob 除去フォールバックを実行:", err);
+      return withWriteRetry(() => runBatch(true));
+    }
+    throw err;
   });
 }
 
@@ -1045,18 +1069,11 @@ export function setPlaylistsOrder(entries) {
 }
 
 /**
- * トラック削除（blobも削除し、端末間同期用Tombstoneを記録）
+ * トラック削除（blobも削除し、端末間同期用TombstoneをIDBコミット後に記録）
+ * @param {string} id
+ * @param {{ recordTombstone?: boolean }} [opts]
  */
-export function deleteTrack(id) {
-  let tombstoneSaved = true;
-  if (id) {
-    _memoryBlobCache.delete(id);
-    const tombRes = recordTombstone(id, "track");
-    if (tombRes && !tombRes.ok) {
-      tombstoneSaved = false;
-      console.warn(`[library-db] ⚠️ 曲 ${id} の Tombstone 記録に失敗しました:`, tombRes.error);
-    }
-  }
+export function deleteTrack(id, { recordTombstone: shouldRecordTombstone = true } = {}) {
   return withWriteRetry(async () => {
     const db = await openDb();
     const tx = db.transaction(["tracks", "blobs"], "readwrite");
@@ -1064,7 +1081,18 @@ export function deleteTrack(id) {
     tx.objectStore("blobs").delete(id);
     return new Promise((resolve, reject) => {
       tx.oncomplete = () => {
-        if (id) _cacheDeleteTrackIds([id]);
+        let tombstoneSaved = true;
+        if (id) {
+          _memoryBlobCache.delete(id);
+          _cacheDeleteTrackIds([id]);
+          if (shouldRecordTombstone) {
+            const tombRes = recordTombstone(id, "track");
+            if (tombRes && !tombRes.ok) {
+              tombstoneSaved = false;
+              console.warn(`[library-db] ⚠️ 曲 ${id} の Tombstone 記録に失敗しました:`, tombRes.error);
+            }
+          }
+        }
         notifyLibraryMutated("track:delete", { id });
         resolve({ ok: true, tombstoneSaved });
       };
@@ -1075,36 +1103,38 @@ export function deleteTrack(id) {
 }
 
 /**
- * 複数トラックを一括削除（単一トランザクションで確実に削除しTombstone記録）
+ * 複数トラックを一括削除（単一トランザクションで確実に削除しIDBコミット後にTombstone記録）
  * @param {string[]} ids
+ * @param {{ recordTombstone?: boolean }} [opts]
  * @returns {Promise<{ ok: boolean, tombstoneSaved: boolean }>}
  */
-export function bulkDeleteTracks(ids) {
+export function bulkDeleteTracks(ids, { recordTombstone: shouldRecordTombstone = true } = {}) {
   if (!Array.isArray(ids) || ids.length === 0) return Promise.resolve({ ok: true, tombstoneSaved: true });
   const validIds = ids.filter(Boolean);
-  for (const id of validIds) {
-    _memoryBlobCache.delete(id);
-  }
-  const tombRes = recordTombstonesBatch(validIds, "track");
-  const allTombstonesSaved = Boolean(tombRes && tombRes.ok);
-  if (!allTombstonesSaved) {
-    console.warn("[library-db] ⚠️ 一括削除 Tombstone 記録に失敗:", tombRes?.error);
-  }
   return withWriteRetry(async () => {
     const db = await openDb();
     const tx = db.transaction(["tracks", "blobs"], "readwrite");
     const trackStore = tx.objectStore("tracks");
     const blobStore = tx.objectStore("blobs");
-    for (const id of ids) {
-      if (id) {
-        trackStore.delete(id);
-        blobStore.delete(id);
-      }
+    for (const id of validIds) {
+      trackStore.delete(id);
+      blobStore.delete(id);
     }
     return new Promise((resolve, reject) => {
       tx.oncomplete = () => {
+        for (const id of validIds) {
+          _memoryBlobCache.delete(id);
+        }
         _cacheDeleteTrackIds(validIds);
-        notifyLibraryMutated("track:bulkDelete", { ids });
+        let allTombstonesSaved = true;
+        if (shouldRecordTombstone) {
+          const tombRes = recordTombstonesBatch(validIds, "track");
+          allTombstonesSaved = Boolean(tombRes && tombRes.ok);
+          if (!allTombstonesSaved) {
+            console.warn("[library-db] ⚠️ 一括削除 Tombstone 記録に失敗:", tombRes?.error);
+          }
+        }
+        notifyLibraryMutated("track:bulkDelete", { ids: validIds });
         resolve({ ok: true, tombstoneSaved: allTombstonesSaved });
       };
       tx.onerror = () => reject(tx.error || new Error("IndexedDB bulk delete tracks failed/aborted"));
@@ -1264,19 +1294,19 @@ export function removeTracksFromPlaylist(id, trackIdsToRemove) {
   })));
 }
 
-export function deletePlaylist(id) {
-  if (id) {
-    const tombRes = recordTombstone(id, "playlist");
-    if (tombRes && !tombRes.ok) {
-      console.warn(`[library-db] ⚠️ プレイリスト ${id} の Tombstone 記録に失敗しました:`, tombRes.error);
-    }
-  }
+export function deletePlaylist(id, { recordTombstone: shouldRecordTombstone = true } = {}) {
   return withWriteRetry(async () => {
     const db = await openDb();
     const tx = db.transaction("playlists", "readwrite");
     tx.objectStore("playlists").delete(id);
     return new Promise((resolve, reject) => {
       tx.oncomplete = () => {
+        if (id && shouldRecordTombstone) {
+          const tombRes = recordTombstone(id, "playlist");
+          if (tombRes && !tombRes.ok) {
+            console.warn(`[library-db] ⚠️ プレイリスト ${id} の Tombstone 記録に失敗しました:`, tombRes.error);
+          }
+        }
         notifyLibraryMutated("playlist:delete", { id });
         resolve();
       };
@@ -1320,10 +1350,18 @@ export function removeTrackFromAllPlaylists(trackId) {
 
 /**
  * すべてのライブラリデータを消去（設定 → 全消去用）
+ * 空ライブラリが自動アップロードでクラウドを上書きしないよう、dirty 通知は発火せず同期メタをリセットする。
  */
 export function wipeLibrary() {
   _memoryBlobCache.clear();
   clearTombstones();
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem("music_player_sync_dirty");
+      localStorage.removeItem("music_player_last_sync_time");
+      localStorage.removeItem("music_player_last_modified_time");
+    }
+  } catch {}
   return withWriteRetry(async () => {
     const db = await openDb();
     const tx = db.transaction(["tracks", "blobs", "playlists", "history"], "readwrite");
@@ -1335,7 +1373,6 @@ export function wipeLibrary() {
       tx.oncomplete = () => {
         _tracksMemoryCache = [];
         _tracksCacheVersion++;
-        notifyLibraryMutated("library:wipe", {});
         resolve();
       };
       tx.onerror = () => reject(tx.error || new Error("IndexedDB library write failed/aborted"));
@@ -1367,24 +1404,24 @@ export async function clearDriveBlobCache() {
       _memoryBlobCache.delete(k);
     }
   }
-  const db = await openDb();
+  await openDb();
   const allTracks = await getAllTracks();
   const driveTracks = allTracks.filter((t) => typeof t.id === "string" && t.id.startsWith("gd-"));
   if (driveTracks.length === 0) return { clearedCount: 0 };
 
+  const clonedTracks = driveTracks.map((t) => sanitizeRecordForIdb({ ...t, cached: false }));
   await withWriteRetry(async () => {
     const wdb = await openDb();
     const tx = wdb.transaction(["blobs", "tracks"], "readwrite");
     const blobStore = tx.objectStore("blobs");
     const trackStore = tx.objectStore("tracks");
-    for (const track of driveTracks) {
+    for (const track of clonedTracks) {
       blobStore.delete(track.id);
-      track.cached = false;
       trackStore.put(track);
     }
     return new Promise((res, rej) => {
       tx.oncomplete = () => {
-        _cacheUpsertTracks(driveTracks);
+        _cacheUpsertTracks(clonedTracks);
         res();
       };
       tx.onerror = () => rej(tx.error);
@@ -1392,5 +1429,5 @@ export async function clearDriveBlobCache() {
     });
   });
 
-  return { clearedCount: driveTracks.length };
+  return { clearedCount: clonedTracks.length };
 }

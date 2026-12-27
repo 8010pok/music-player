@@ -105,17 +105,26 @@ export async function downloadBilibiliM4a(info, { onProgress = null, signal = nu
     throw new Error("Bilibili の音源情報が不足しています");
   }
 
-  const qs = new URLSearchParams({ action: "stream" });
-  if (info.audioUrl) {
-    qs.set("url", info.audioUrl);
-  } else {
-    qs.set("bvid", info.bvid);
-    qs.set("p", String(info.page || 1));
-  }
+  const buildStreamUrl = (useFallbackBvid = false) => {
+    const qs = new URLSearchParams({ action: "stream" });
+    if (!useFallbackBvid && info.audioUrl) {
+      qs.set("url", info.audioUrl);
+    } else {
+      qs.set("bvid", info.bvid);
+      qs.set("p", String(info.page || 1));
+    }
+    return `/api/bilibili?${qs.toString()}`;
+  };
 
-  const res = await fetch(`/api/bilibili?${qs.toString()}`, {
+  let res = await fetch(buildStreamUrl(false), {
     signal: signal || undefined,
   });
+  if (!res.ok && info.audioUrl && info.bvid && [403, 410, 502].includes(res.status)) {
+    try { res.body?.cancel?.().catch(() => {}); } catch {}
+    res = await fetch(buildStreamUrl(true), {
+      signal: signal || undefined,
+    });
+  }
   if (!res.ok) {
     let msg = `Bilibili 音源のダウンロードに失敗しました (HTTP ${res.status})`;
     try {

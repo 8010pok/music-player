@@ -2486,19 +2486,26 @@ async function ingestFile(file) {
   }
 
   const trackId = existing ? existing.id : id;
+  const hasUserArt = Boolean(
+    existing &&
+    (existing.artworkUpdatedAt ||
+      existing._noEmbeddedArt ||
+      (existing.userEdited && (existing.artworkDataUrl || existing.artworkBlob)))
+  );
   const track = {
+    ...(existing || {}),
     id: trackId,
-    title: existing && existing.userEdited ? existing.title : meta.title,
-    artist: existing && existing.userEdited ? existing.artist : meta.artist,
+    title: existing && existing.userEdited ? existing.title : (meta.title || (existing && existing.title) || file.name),
+    artist: existing && existing.userEdited ? existing.artist : (meta.artist || (existing && existing.artist) || ""),
     album: existing && existing.userEdited ? existing.album : (meta.album || (existing && existing.album) || ""),
     albumArtist: existing && existing.userEdited ? existing.albumArtist : (meta.albumArtist || (existing && existing.albumArtist) || ""),
-    year: (existing && existing.year) || meta.year || "",
-    genre: (existing && existing.genre) || meta.genre || "",
-    trackNo: (existing && existing.trackNo) || meta.trackNo || "",
+    year: existing && existing.userEdited ? (existing.year || "") : (meta.year || (existing && existing.year) || ""),
+    genre: existing && existing.userEdited ? (existing.genre || "") : (meta.genre || (existing && existing.genre) || ""),
+    trackNo: existing && existing.userEdited ? (existing.trackNo || "") : (meta.trackNo || (existing && existing.trackNo) || ""),
     // composer/discNo/bpm はパーサ拡張で追加された項目
-    composer: meta.composer || (existing && existing.composer) || "",
-    discNo: meta.discNo || (existing && existing.discNo) || "",
-    bpm: meta.bpm || (existing && existing.bpm) || "",
+    composer: existing && existing.userEdited ? (existing.composer || "") : (meta.composer || (existing && existing.composer) || ""),
+    discNo: existing && existing.userEdited ? (existing.discNo || "") : (meta.discNo || (existing && existing.discNo) || ""),
+    bpm: existing && existing.userEdited ? (existing.bpm || "") : (meta.bpm || (existing && existing.bpm) || ""),
     audioProps: meta.audioProps || (existing && existing.audioProps) || null,
     duration: duration || (existing && existing.duration) || 0,
     mime: meta.mime || mimeFromName(file.name),
@@ -2510,8 +2517,8 @@ async function ingestFile(file) {
     loved: existing ? !!existing.loved : false,
     fileSize: file.size,
     originalName: file.name,
-    artworkBlob: meta.artworkBlob || (existing && existing.artworkBlob) || null,
-    artworkDataUrl: meta.artworkDataUrl || (existing && existing.artworkDataUrl) || "",
+    artworkBlob: hasUserArt ? (existing.artworkBlob || null) : (meta.artworkBlob || (existing && existing.artworkBlob) || null),
+    artworkDataUrl: hasUserArt ? (existing.artworkDataUrl || "") : (meta.artworkDataUrl || (existing && existing.artworkDataUrl) || ""),
     memo: (existing && existing.memo) || "",
     userEdited: existing ? !!existing.userEdited : false,
   };
@@ -2598,20 +2605,21 @@ async function rescanMeta(refs) {
         const patch = {
           title: t.userEdited ? t.title : (meta.title || t.title),
           artist: t.userEdited ? t.artist : (meta.artist || t.artist),
-          album: t.userEdited ? t.album : (meta.album ?? t.album),
-          albumArtist: t.userEdited ? t.albumArtist : (meta.albumArtist ?? t.albumArtist),
-          year: t.userEdited ? t.year : (meta.year ?? t.year),
-          genre: t.userEdited ? t.genre : (meta.genre ?? t.genre),
-          trackNo: t.userEdited ? t.trackNo : (meta.trackNo ?? t.trackNo),
-          composer: t.userEdited ? t.composer : (meta.composer ?? t.composer),
-          discNo: t.userEdited ? t.discNo : (meta.discNo ?? t.discNo),
-          bpm: t.userEdited ? t.bpm : (meta.bpm ?? t.bpm),
+          album: t.userEdited ? t.album : (meta.album || t.album),
+          albumArtist: t.userEdited ? t.albumArtist : (meta.albumArtist || t.albumArtist),
+          year: t.userEdited ? t.year : (meta.year || t.year),
+          genre: t.userEdited ? t.genre : (meta.genre || t.genre),
+          trackNo: t.userEdited ? t.trackNo : (meta.trackNo || t.trackNo),
+          composer: t.userEdited ? t.composer : (meta.composer || t.composer),
+          discNo: t.userEdited ? t.discNo : (meta.discNo || t.discNo),
+          bpm: t.userEdited ? t.bpm : (meta.bpm || t.bpm),
           audioProps: meta.audioProps || t.audioProps || null,
           duration: meta.duration || t.duration,
           mime: meta.mime || t.mime,
           format: meta.format || t.format,
         };
-        if (meta.artworkBlob) patch.artworkBlob = meta.artworkBlob;
+        const hasUserArt = Boolean(t.artworkUpdatedAt || t._noEmbeddedArt || (t.userEdited && (t.artworkDataUrl || t.artworkBlob)));
+        if (meta.artworkBlob && !hasUserArt) patch.artworkBlob = meta.artworkBlob;
         await updateTrack(t.id, patch);
         Object.assign(t, patch);
         // ★ アートワークが更新された場合、artwork-cache の古い URL を破棄する。

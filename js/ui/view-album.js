@@ -52,7 +52,7 @@ export async function mount(root, options = {}) {
   }
 
   // 離脱ガード（await 中に別画面へ遷移していた場合は描画しない）
-  if (((location.hash.match(/^#\/([^?]+)/) || [])[1]) !== "album") return;
+  if (((location.hash.match(/^#\/([^?]+)/) || [])[1]) !== "album") return () => {};
 
   updateCurrentState({ albumTitle: album.title }, { preserveScroll: true });
 
@@ -620,6 +620,7 @@ function updateAlbumBulkBarUI(refs) {
 }
 
 async function onListClick(e, root) {
+  if (!album || !Array.isArray(album.tracks)) return;
   const btn = e.target.closest("button[data-act]");
   if (!btn && isSelectMode) {
     const row = e.target.closest(".track-row");

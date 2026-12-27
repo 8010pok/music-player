@@ -49,17 +49,18 @@ export function isAllowedBilibiliAudioUrl(rawUrl) {
     return false;
   }
   if (parsed.protocol !== "https:") return false;
+  if (parsed.port && parsed.port !== "443") return false;
   if (parsed.username || parsed.password) return false;
   const host = parsed.hostname.toLowerCase();
   if (!host) return false;
   if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|0\.|\[::1\]|169\.254\.)/.test(host)) {
     return false;
   }
-  if (/^[a-z0-9.-]+\.bilivideo\.com$/.test(host)) return true;
-  if (/^[a-z0-9.-]+\.bilivideo\.cn$/.test(host)) return true;
-  if (/^[a-z0-9.-]+\.acgvideo\.com$/.test(host)) return true;
-  if (/^[a-z0-9.-]+\.hdslb\.com$/.test(host)) return true;
-  if (/^[a-z0-9.-]+\.biliapi\.net$/.test(host)) return true;
+  if (/^(?:[a-z0-9-]+\.)+bilivideo\.com$/.test(host)) return true;
+  if (/^(?:[a-z0-9-]+\.)+bilivideo\.cn$/.test(host)) return true;
+  if (/^(?:[a-z0-9-]+\.)+acgvideo\.com$/.test(host)) return true;
+  if (/^(?:[a-z0-9-]+\.)+hdslb\.com$/.test(host)) return true;
+  if (/^(?:[a-z0-9-]+\.)+biliapi\.net$/.test(host)) return true;
   return false;
 }
 
@@ -72,6 +73,7 @@ export function isAllowedB23Url(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "https:") return false;
+    if (parsed.port && parsed.port !== "443") return false;
     if (parsed.username || parsed.password) return false;
     return parsed.hostname.toLowerCase() === "b23.tv" && /^\/[0-9A-Za-z_-]{4,32}$/.test(parsed.pathname);
   } catch {
@@ -98,12 +100,25 @@ function verifySameOrigin(req) {
   if (secFetchSite && secFetchSite === "cross-site") {
     return { ok: false, allowOrigin: null };
   }
+  const reqUrl = new URL(req.url);
+  const reqHost = req.headers.get("host") || reqUrl.host;
   const origin = req.headers.get("origin");
-  if (!origin) return { ok: true, allowOrigin: null };
+  if (!origin) {
+    const referer = req.headers.get("referer");
+    if (referer) {
+      try {
+        const refUrl = new URL(referer);
+        if (refUrl.host !== reqHost) {
+          return { ok: false, allowOrigin: null };
+        }
+      } catch {
+        return { ok: false, allowOrigin: null };
+      }
+    }
+    return { ok: true, allowOrigin: null };
+  }
   try {
     const originUrl = new URL(origin);
-    const reqUrl = new URL(req.url);
-    const reqHost = req.headers.get("host") || reqUrl.host;
     if (originUrl.host !== reqHost) {
       return { ok: false, allowOrigin: null };
     }
@@ -566,7 +581,7 @@ async function resolveBilibiliInfo(bvid, requestedPage = 1) {
   }
 
   const videoReferer = `https://www.bilibili.com/video/${encodeURIComponent(bvid)}/`;
-  const cookie = await getBiliVisitorCookie();
+  await getBiliVisitorCookie();
 
   let videoData = null;
   let pagePlayInfo = null;
@@ -577,7 +592,7 @@ async function resolveBilibiliInfo(bvid, requestedPage = 1) {
   const ensureWbiKeys = async () => {
     if (cachedKeys) return cachedKeys;
     try {
-      cachedKeys = await fetchWbiKeys(cookie);
+      cachedKeys = await fetchWbiKeys();
     } catch {}
     return cachedKeys;
   };
@@ -586,7 +601,7 @@ async function resolveBilibiliInfo(bvid, requestedPage = 1) {
   try {
     const viewJson = await fetchJsonWithTimeout(
       `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`,
-      { timeoutMs: 8000, cookie, referer: videoReferer }
+      { timeoutMs: 8000, referer: videoReferer }
     );
     if (viewJson?.code === 0 && viewJson?.data) {
       videoData = viewJson.data;
@@ -605,7 +620,7 @@ async function resolveBilibiliInfo(bvid, requestedPage = 1) {
         const signed = signWbiParams({ bvid }, keys.imgKey, keys.subKey);
         const wbiViewJson = await fetchJsonWithTimeout(
           `https://api.bilibili.com/x/web-interface/wbi/view?${signed}`,
-          { timeoutMs: 8000, cookie, referer: videoReferer }
+          { timeoutMs: 8000, referer: videoReferer }
         );
         if (wbiViewJson?.code === 0 && wbiViewJson?.data) {
           videoData = wbiViewJson.data;
@@ -622,7 +637,7 @@ async function resolveBilibiliInfo(bvid, requestedPage = 1) {
   if (!videoData) {
     try {
       pageStateFetched = true;
-      const { initialState, playInfo } = await fetchBiliVideoPageState(bvid, requestedPage, cookie);
+      const { initialState, playInfo } = await fetchBiliVideoPageState(bvid, requestedPage);
       if (initialState?.videoData) {
         videoData = initialState.videoData;
       }
@@ -673,7 +688,7 @@ async function resolveBilibiliInfo(bvid, requestedPage = 1) {
         );
         const wbiJson = await fetchJsonWithTimeout(
           `https://api.bilibili.com/x/player/wbi/playurl?${signed}`,
-          { timeoutMs: 8000, cookie, referer: videoReferer }
+          { timeoutMs: 8000, referer: videoReferer }
         );
         lastCode = wbiJson?.code;
         lastMsg = wbiJson?.message;
@@ -692,7 +707,6 @@ async function resolveBilibiliInfo(bvid, requestedPage = 1) {
       const legacyUrl = `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bvid)}&cid=${encodeURIComponent(String(cid))}&fnval=16&fnver=0&fourk=0`;
       const legacyJson = await fetchJsonWithTimeout(legacyUrl, {
         timeoutMs: 8000,
-        cookie,
         referer: videoReferer,
       });
       lastCode = legacyJson?.code;
@@ -708,7 +722,7 @@ async function resolveBilibiliInfo(bvid, requestedPage = 1) {
   // 4. API が弾かれた場合、まだ HTML を取得していなければ動画ページ __playinfo__ を取得
   if (!bestAudio && !pageStateFetched) {
     try {
-      const { playInfo } = await fetchBiliVideoPageState(bvid, activePage.page, cookie);
+      const { playInfo } = await fetchBiliVideoPageState(bvid, activePage.page);
       if (playInfo) {
         bestAudio = pickBestDashAudio(playInfo?.data || playInfo?.result || playInfo);
       }
@@ -776,6 +790,12 @@ export default async function handler(req) {
     }
 
     if (!audioUrl && bvid) {
+      if (!isValidBvid(bvid)) {
+        return new Response(JSON.stringify({ error: "有効な Bilibili BV ID (例: BV1xxxxxxxxx) が必要です" }), {
+          status: 400,
+          headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
+        });
+      }
       try {
         const info = await resolveBilibiliInfo(bvid, page);
         audioUrl = info.audioUrl;
@@ -801,6 +821,14 @@ export default async function handler(req) {
       });
     }
 
+    const abortCtrl = new AbortController();
+    const onClientAbort = () => {
+      try { abortCtrl.abort(); } catch {}
+    };
+    const cleanupAbort = () => {
+      if (req.signal) req.signal.removeEventListener("abort", onClientAbort);
+    };
+
     try {
       const fetchHeaders = {
         "User-Agent": BILI_UA,
@@ -812,10 +840,6 @@ export default async function handler(req) {
         fetchHeaders["Range"] = rangeHeader.trim();
       }
 
-      const abortCtrl = new AbortController();
-      const onClientAbort = () => {
-        try { abortCtrl.abort(); } catch {}
-      };
       if (req.signal) {
         if (req.signal.aborted) {
           return new Response(null, { status: 499 });
@@ -836,7 +860,7 @@ export default async function handler(req) {
         if ([301, 302, 303, 307, 308].includes(remoteRes.status)) {
           try { remoteRes.body?.cancel?.().catch(() => {}); } catch {}
           if (hop >= MAX_REDIRECTS) {
-            if (req.signal) req.signal.removeEventListener("abort", onClientAbort);
+            cleanupAbort();
             return new Response(JSON.stringify({ error: "リダイレクト回数が上限を超えました" }), {
               status: 502,
               headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
@@ -848,14 +872,14 @@ export default async function handler(req) {
           try {
             resolvedLoc = new URL(loc, currentUrl).href;
           } catch {
-            if (req.signal) req.signal.removeEventListener("abort", onClientAbort);
+            cleanupAbort();
             return new Response(JSON.stringify({ error: "不正なリダイレクト先です" }), {
               status: 502,
               headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
             });
           }
           if (!isAllowedBilibiliAudioUrl(resolvedLoc)) {
-            if (req.signal) req.signal.removeEventListener("abort", onClientAbort);
+            cleanupAbort();
             return new Response(JSON.stringify({ error: "リダイレクト先が許可ドメイン外です" }), {
               status: 502,
               headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
@@ -868,7 +892,8 @@ export default async function handler(req) {
       }
 
       if (!remoteRes.ok) {
-        if (req.signal) req.signal.removeEventListener("abort", onClientAbort);
+        try { remoteRes.body?.cancel?.().catch(() => {}); } catch {}
+        cleanupAbort();
         return new Response(JSON.stringify({ error: `Bilibili CDN HTTP ${remoteRes.status}` }), {
           status: 502,
           headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
@@ -877,7 +902,8 @@ export default async function handler(req) {
 
       const rawCt = remoteRes.headers.get("content-type") || "audio/mp4";
       if (!isSafeAudioContentType(rawCt)) {
-        if (req.signal) req.signal.removeEventListener("abort", onClientAbort);
+        try { remoteRes.body?.cancel?.().catch(() => {}); } catch {}
+        cleanupAbort();
         return new Response(JSON.stringify({ error: "音声以外のレスポンスは中継できません" }), {
           status: 502,
           headers: baseHeaders(allowOrigin, { "Content-Type": "application/json" }),
@@ -896,14 +922,16 @@ export default async function handler(req) {
       responseHeaders.set("Accept-Ranges", "bytes");
       responseHeaders.set("Content-Type", "audio/mp4");
 
+      const contentEncoding = remoteRes.headers.get("content-encoding");
       const cl = remoteRes.headers.get("content-length");
-      if (cl) responseHeaders.set("Content-Length", cl);
+      if (cl && !contentEncoding) responseHeaders.set("Content-Length", cl);
       const cr = remoteRes.headers.get("content-range");
       if (cr) responseHeaders.set("Content-Range", cr);
       responseHeaders.set("Cache-Control", "private, max-age=1800");
 
       if (req.method === "HEAD") {
-        if (req.signal) req.signal.removeEventListener("abort", onClientAbort);
+        try { remoteRes.body?.cancel?.().catch(() => {}); } catch {}
+        cleanupAbort();
         return new Response(null, { status: remoteRes.status, headers: responseHeaders });
       }
 
@@ -912,6 +940,7 @@ export default async function handler(req) {
         headers: responseHeaders,
       });
     } catch (e) {
+      cleanupAbort();
       if (req.signal?.aborted || e?.name === "AbortError") {
         return new Response(null, { status: 499 });
       }

@@ -346,6 +346,7 @@ export function removeTombstone(id, type = "track") {
  * Tombstoneをすべて消去（全データ初期化用）
  */
 export function clearTombstones() {
+  invalidateTombstoneCache();
   try {
     if (typeof localStorage !== "undefined") {
       localStorage.removeItem(STORAGE_KEY_TOMBSTONES);
