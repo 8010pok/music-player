@@ -14,7 +14,7 @@ import { formatFromName, mimeFromName } from "../metadata/util.js";
 import { openModal, toast, escapeHtml, escapeAttr } from "../ui/components.js";
 import { processAudioNormalization } from "../audio/normalize-service.js";
 import { isPlaceholderArtist, parseArtistAndTitle } from "../lastfm/scrobble-cleaner.js";
-import { removeTombstone, isTombstoned } from "../store/tombstone.js";
+import { removeTombstone, isTombstoned, getTombstoneDeletedAt } from "../store/tombstone.js";
 import { getAlbumKey, getAlbumArtist } from "../metadata/album-util.js";
 
 const MAX_DIAGNOSES = 50;
@@ -2423,6 +2423,7 @@ export function buildDriveTrackRecord({
   blob = null,
   isCached = false,
   importTarget = null,
+  minUpdatedAt = 0,
 }) {
   const trackId = trackIdFromDriveFileId(file.id);
   const isNumeric = (s) => typeof s === "string" && /^\d+$/.test(s.trim());
@@ -2574,6 +2575,14 @@ export function buildDriveTrackRecord({
   const retainExistingCache = Boolean(existing && existing.cached && !fileContentChanged);
   const cached = Boolean(isCached || retainExistingCache);
 
+  const nowTs = Date.now();
+  const addedAt = existing ? (existing.addedAt || nowTs) : nowTs;
+  const updatedAt = Math.max(
+    minUpdatedAt || nowTs,
+    (existing && existing.updatedAt) || 0,
+    addedAt
+  );
+
   const track = {
     id: trackId,
     title,
@@ -2587,7 +2596,8 @@ export function buildDriveTrackRecord({
     duration,
     mime,
     format,
-    addedAt: existing ? (existing.addedAt || Date.now()) : Date.now(),
+    addedAt,
+    updatedAt,
     playCount: existing ? (existing.playCount || 0) : 0,
     lastPlayedAt: existing ? (existing.lastPlayedAt || 0) : 0,
     enabled: existing ? (existing.enabled !== false) : true,
@@ -2696,7 +2706,13 @@ export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false
   const existingByDriveIdMap = new Map();
   for (const t of allExistingTracks) {
     if (t && t.id) existingByIdMap.set(t.id, t);
-    if (t && t.driveFileId) existingByDriveIdMap.set(t.driveFileId, t);
+    if (t && t.driveFileId) {
+      // 別ファイルIDの gd-* レコード（過去バグ等で driveFileId が食い違ったもの）を別曲へ紐付けない
+      const isOtherGdTrack = typeof t.id === "string" && t.id.startsWith("gd-") && t.id !== trackIdFromDriveFileId(t.driveFileId);
+      if (!isOtherGdTrack) {
+        existingByDriveIdMap.set(t.driveFileId, t);
+      }
+    }
   }
 
   for (let i = 0; i < driveFiles.length; i++) {
@@ -2736,10 +2752,13 @@ export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false
       const fileContentChanged = sizeChanged || modChanged;
 
       // Tombstone の事前検知（※この時点では解除しない！putTrack 成功後にのみ解除する）
-      const wasTombstoned = isTombstoned(trackId, 0, "track");
+      const tombDeletedAt = getTombstoneDeletedAt(trackId, "track");
+      const wasTombstoned = tombDeletedAt > 0 || isTombstoned(trackId, 0, "track");
       if (wasTombstoned) {
         tombstoned++;
       }
+      // 再インポート曲が他端末の古い Tombstone で再削除されないよう、削除時刻より新しい updatedAt を保証
+      const minUpdatedAt = wasTombstoned ? Math.max(Date.now(), tombDeletedAt + 1000) : Date.now();
 
       const folder = file.folderName || defaultAlbumName || "";
       const inferred = inferMetadataFromFileName(file.name, folder);
@@ -2791,6 +2810,7 @@ export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false
           blob,
           isCached: true,
           importTarget,
+          minUpdatedAt,
         });
 
         // 3. putTrack 実行
@@ -2848,6 +2868,7 @@ export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false
           blob: null,
           isCached: false,
           importTarget,
+          minUpdatedAt,
         });
 
         // 実体変更があり今回Blobを取得しない場合は、古いキャッシュBlobを削除して不整合を防止
@@ -3287,8 +3308,15 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
               toast("❌ 曲を追加できませんでした", "err");
             }
 
-            for (const f of selectedFiles) {
-              existingTrackIds.add(trackIdFromDriveFileId(f.id));
+            try {
+              const latest = await getAllTracks();
+              existingTrackIds = new Set(latest.map((t) => t.id));
+            } catch {
+              if (totalFailed === 0) {
+                for (const f of selectedFiles) {
+                  existingTrackIds.add(trackIdFromDriveFileId(f.id));
+                }
+              }
             }
             selectedFileIds.clear();
             renderItems(displayedItems, false);
@@ -3538,8 +3566,15 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         toast("❌ 曲を追加できませんでした", "err");
       }
 
-      for (const f of audioFiles) {
-        existingTrackIds.add(trackIdFromDriveFileId(f.id));
+      try {
+        const latest = await getAllTracks();
+        existingTrackIds = new Set(latest.map((t) => t.id));
+      } catch {
+        if (totalFailed === 0) {
+          for (const f of audioFiles) {
+            existingTrackIds.add(trackIdFromDriveFileId(f.id));
+          }
+        }
       }
       renderItems(displayedItems, false);
       if (typeof onImported === "function") onImported(importRes);

@@ -311,6 +311,13 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
   const existingTracks = await getAllTracks();
   const existingMap = new Map(existingTracks.map((t) => [t.id, t]));
 
+  const getSyncDriveId = (t) => {
+    if (!t || typeof t !== "object") return "";
+    if (typeof t.driveFileId === "string" && t.driveFileId.trim()) return t.driveFileId.trim();
+    if (typeof t.id === "string" && t.id.startsWith("gd-")) return t.id.slice(3).trim();
+    return "";
+  };
+
   let updatedCount = 0;
   let addedCount = 0;
   let deletedCount = 0;
@@ -333,6 +340,31 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
       }
     }
   }
+
+  // Tombstone 削除反映後の有効なローカル曲のみを照合対象にする
+  const activeExistingTracks = Array.from(existingMap.values());
+  const existingByDriveIdMap = new Map();
+  for (const t of activeExistingTracks) {
+    const did = getSyncDriveId(t);
+    if (!did) continue;
+    const isOtherGdTrack = typeof t.id === "string" && t.id.startsWith("gd-") && t.id !== `gd-${did}`;
+    if (!isOtherGdTrack && !existingByDriveIdMap.has(did)) {
+      existingByDriveIdMap.set(did, t);
+    }
+  }
+
+  // 受信一覧に完全一致 ID が含まれている既存曲を事前予約（他曲のあいまい照合による横取りを防止）
+  const exactIncomingIds = new Set();
+  for (const inc of data.tracks) {
+    if (!inc || !inc.id) continue;
+    const incTime = inc.updatedAt || inc.addedAt || 0;
+    if (isTombstoned(inc.id, incTime, "track")) continue;
+    if (existingMap.has(inc.id)) {
+      exactIncomingIds.add(inc.id);
+    }
+  }
+  // 1回の同期で複数の異なる受信曲が同一既存曲へ合流・上書きされるのを防ぐ
+  const matchedExistingIds = new Set();
 
   // 3. トラックのマージ
   for (const incoming of data.tracks) {
@@ -358,11 +390,28 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
 
     let existing = existingMap.get(incoming.id);
     if (!existing) {
-      // ID が異なっていても、タイトル・アーティスト・時間の一致する曲を既存から探す
-      const dup = findDuplicateInList(incoming, existingTracks);
+      const incomingDriveId = getSyncDriveId(incoming);
+      if (incomingDriveId) {
+        const byDrive = existingByDriveIdMap.get(incomingDriveId);
+        if (byDrive && !matchedExistingIds.has(byDrive.id) && !exactIncomingIds.has(byDrive.id)) {
+          existing = byDrive;
+        }
+      }
+    }
+    if (!existing) {
+      // ID が異なっていても、同一アルバム・同一バージョン等の厳格条件を満たす未マッチ既存曲のみ照合
+      // （別 Drive ファイル・別アルバム・別ディスク/トラック番号・別バージョン曲は絶対に統合しない）
+      const availableExisting = activeExistingTracks.filter(
+        (t) => t && !matchedExistingIds.has(t.id) && !exactIncomingIds.has(t.id)
+      );
+      const dup = findDuplicateInList(incoming, availableExisting);
       if (dup) {
         existing = dup;
       }
+    }
+    if (existing) {
+      matchedExistingIds.add(existing.id);
+      incomingIds.add(existing.id);
     }
 
     if (existing) {
@@ -527,10 +576,16 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
       }
       delete merged.artworkId;
 
-      // Google Drive 関連プロパティ
-      if (incoming.driveFileId) merged.driveFileId = incoming.driveFileId;
-      if (incoming.source) merged.source = incoming.source;
+      // Google Drive 関連プロパティ（別ファイルの driveFileId で既存トラックを破壊上書きしない）
+      const existingDriveId = getSyncDriveId(existing);
+      if (incoming.driveFileId && (!existingDriveId || existingDriveId === incoming.driveFileId)) {
+        merged.driveFileId = incoming.driveFileId;
+      }
+      if (incoming.source && (!existing.source || existing.id === incoming.id)) {
+        merged.source = incoming.source;
+      }
 
+      existingMap.set(merged.id, merged);
       tracksToPut.push({ track: merged });
       updatedCount++;
     } else {
@@ -544,6 +599,8 @@ async function doImportLibraryData(data, { deleteMissing = false } = {}) {
       if (!newTrack.updatedAt) {
         newTrack.updatedAt = newTrack.addedAt || Date.now();
       }
+      existingMap.set(newTrack.id, newTrack);
+      matchedExistingIds.add(newTrack.id);
       tracksToPut.push({ track: newTrack });
       addedCount++;
     }

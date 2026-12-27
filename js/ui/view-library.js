@@ -2472,6 +2472,9 @@ async function ingestFile(file) {
     const candidate = {
       title: meta.title,
       artist: meta.artist,
+      album: meta.album || "",
+      discNo: meta.discNo || "",
+      trackNo: meta.trackNo || "",
       duration: duration || 0,
       originalName: file.name,
       fileSize: file.size,

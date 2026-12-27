@@ -620,7 +620,7 @@ export function generatePlaybackDiagnostics(session, track, error, extra = {}) {
           return `+${item.ms}ms: ${item.event}${detailStr}`;
         })
       : [],
-    timelineRaw: session?.timeline || [],
+    timelineRaw: Array.isArray(session?.timeline) ? session.timeline.map((item) => ({ ...item })) : [],
     artworkDiagnostics: getLastArtworkDiagnostics(),
   };
 
@@ -2520,6 +2520,9 @@ export async function attemptCachedBlobRecovery(session, track, myAttemptId, tri
   const resumeTime = resolveSafeResumePosition(curEl, track);
   clearPlayingWatchdog();
 
+  const memBlobBeforeEvict = getMemoryBlob(track.id);
+  const wasAlreadyDetached = Boolean(memBlobBeforeEvict && memBlobBeforeEvict._detachedInMemory);
+
   session.cachedBlobRecoveryPromise = (async () => {
     try {
       // 古いプリウォームURL・インメモリBlobハンドル・プリロードを破棄
@@ -2527,6 +2530,12 @@ export async function attemptCachedBlobRecovery(session, track, myAttemptId, tri
       evictMemoryBlob(track.id);
       if (state.preloadTrackId === track.id) {
         clearPreload();
+      }
+
+      // 既に ArrayBuffer デタッチ済みの Drive キャッシュが MEDIA_ERR_DECODE (code 3) で失敗した場合は、
+      // 同一バイト列を IDB から再読込しても再失敗するため段階1をスキップして即座に破棄→Driveストリーミングへ復旧する
+      if (state.cachedBlobRecoveryStage === 0 && wasAlreadyDetached && code === 3 && isDriveTrack(track)) {
+        state.cachedBlobRecoveryStage = 1;
       }
 
       // 段階1: IndexedDB から新規読出 + ArrayBuffer デタッチ + マジックバイト MIME 補正
@@ -2609,7 +2618,10 @@ function handlePlaybackFinalFailure(attemptId, track, error, extra = {}) {
   state.transitioning = false;
   appState.set({ isPlaying: false, loadingTrackId: null, playbackStatus: "error" });
   if (navigator.mediaSession) {
-    try { navigator.mediaSession.playbackState = "none"; } catch {}
+    try { navigator.mediaSession.playbackState = track ? "paused" : "none"; } catch {}
+  }
+  if (track) {
+    ensureMediaSessionActions();
   }
   const curEl = getAudioElement();
   try { curEl.pause(); } catch {}
@@ -5141,7 +5153,8 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
   }
 
   // 1.5. インメモリ LRU Blob キャッシュ確認 (キャッシュ済み FLAC/MP3 を 0ms で URL 化)
-  if (!targetUrl) {
+  const isInCachedBlobRecovery = state.cachedBlobRecoveryTrackId === track.id && state.cachedBlobRecoveryStage >= 1;
+  if (!targetUrl && !isInCachedBlobRecovery) {
     let memBlob = getMemoryBlob(track.id);
     if (memBlob) {
       if (isCachedBlobSuspect(memBlob, track)) {

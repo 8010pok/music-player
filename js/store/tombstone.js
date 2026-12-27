@@ -296,6 +296,20 @@ export function recordTombstonesBatch(ids, type = "track", deletedAt = Date.now(
   }
 }
 
+/**
+ * 指定アイテムの Tombstone 削除時刻（存在しない場合は 0）を取得
+ * @param {string} id
+ * @param {"track"|"playlist"} [type="track"]
+ * @returns {number}
+ */
+export function getTombstoneDeletedAt(id, type = "track") {
+  if (!id) return 0;
+  const { map } = loadCachedTombstones();
+  const normType = type === "playlist" ? "playlist" : "track";
+  const found = map.get(makeTombstoneKey(normType, id));
+  return found && typeof found.deletedAt === "number" ? found.deletedAt : 0;
+}
+
 export function isTombstoned(id, entityTimestamp = 0, type = "track") {
   if (!id) return false;
   const { map } = loadCachedTombstones();
