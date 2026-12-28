@@ -410,19 +410,51 @@ async function main() {
       });
       navigator.serviceWorker.addEventListener("controllerchange", () => {
         // 新しい Service Worker がページを制御したら最新キャッシュを反映（最大1回）
-        // 再生中の突然の音切れ・強制リロードを防ぐため、再生中は一時停止・終了時まで遅延する
+        // 再生中・読み込み中・再接続待機中・一時的なポーズ中の突然の音切れ・強制リロードを防ぐ
         if (!window.__swReloaded) {
           const triggerReloadOnce = () => {
             if (window.__swReloaded) return;
             window.__swReloaded = true;
+            try {
+              localStorage.setItem("music-player.last-sw-reload-at", new Date().toISOString());
+            } catch {}
             window.location.reload();
           };
-          if (appState.get().isPlaying) {
-            const unsubSw = appState.subscribe(["isPlaying"], (s) => {
-              if (!s.isPlaying) {
-                unsubSw();
-                triggerReloadOnce();
+          const canAutoReloadNow = (s) => {
+            if (!s) return true;
+            if (s.isPlaying) return false;
+            if (s.playbackStatus === "loading" || s.playbackStatus === "playing" || s.playbackStatus === "drive_reconnect_required") {
+              return false;
+            }
+            return true;
+          };
+          let idleTimer = null;
+          let unsubSw = null;
+          const scheduleReloadIfIdle = (s) => {
+            if (window.__swReloaded) {
+              if (unsubSw) { unsubSw(); unsubSw = null; }
+              return;
+            }
+            if (!canAutoReloadNow(s)) {
+              if (idleTimer) {
+                clearTimeout(idleTimer);
+                idleTimer = null;
               }
+              return;
+            }
+            if (!idleTimer) {
+              idleTimer = setTimeout(() => {
+                idleTimer = null;
+                if (canAutoReloadNow(appState.get())) {
+                  if (unsubSw) { unsubSw(); unsubSw = null; }
+                  triggerReloadOnce();
+                }
+              }, 2000);
+            }
+          };
+          if (!canAutoReloadNow(appState.get())) {
+            unsubSw = appState.subscribe(["isPlaying", "playbackStatus"], (s) => {
+              scheduleReloadIfIdle(s);
             });
           } else {
             triggerReloadOnce();

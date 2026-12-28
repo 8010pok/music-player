@@ -586,5 +586,22 @@ test("6-3. audio-engine.js: 端末プレイヤー再開で resumeSessionActivato
   ok(aeCode.includes('audio_paused_event'), "onPause must log system interruption vs user pause");
 });
 
+test("6-4. app.js & audio-engine.js: SW リロードの読み込み中/再接続待ち遅延と診断永続化・無音プライマー判定が機能すること", () => {
+  const appCode = fs.readFileSync(path.join(__dirname, "../js/app.js"), "utf-8");
+  ok(appCode.includes('s.playbackStatus === "loading"'), "app.js must defer SW reload while loading");
+  ok(appCode.includes('s.playbackStatus === "drive_reconnect_required"'), "app.js must defer SW reload during drive reconnect wait");
+  ok(appCode.includes("music-player.last-sw-reload-at"), "app.js must record last SW reload timestamp");
+
+  const aeCode = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf-8");
+  ok(aeCode.includes("LAST_PLAYBACK_DIAG_KEY"), "audio-engine must persist last playback diagnostics across reloads");
+  ok(aeCode.includes("if (isAudioElementPlayingSilentPrimer(targetEl)) return;"), "onPause must ignore silent unlock WAV");
+
+  _setAudioElementsForTest(mockMainEl, mockStreamEl);
+  mockMainEl.src = "data:audio/wav;base64,UklGR";
+  const snap = buildLivePlaybackSnapshot();
+  strictEqual(snap.isSilentPrimer, true, "buildLivePlaybackSnapshot must flag silent primer audio");
+  mockMainEl.src = "";
+});
+
 console.log(`\niPad Playback & Skip Guard テスト: ${passed} 件 PASSED ✓`);
 process.exit(0);

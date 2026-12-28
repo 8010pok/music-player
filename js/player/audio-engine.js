@@ -327,7 +327,47 @@ export function shouldBypassDriveStreaming(track) {
   return false;
 }
 
+const LAST_PLAYBACK_DIAG_KEY = "music-player.last-playback-diag";
+const LAST_SW_RELOAD_KEY = "music-player.last-sw-reload-at";
 let lastPlaybackDiagnostics = null;
+
+function savePersistedPlaybackDiag(payload) {
+  if (!payload || typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(LAST_PLAYBACK_DIAG_KEY, JSON.stringify(payload));
+  } catch {}
+}
+
+function loadPersistedPlaybackDiag() {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(LAST_PLAYBACK_DIAG_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readLastSwReloadAt() {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    return localStorage.getItem(LAST_SW_RELOAD_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function persistLiveDiagEvent(reason, detail = "") {
+  const snap = buildLivePlaybackSnapshot();
+  if (!snap) return;
+  savePersistedPlaybackDiag({
+    savedAt: new Date().toISOString(),
+    appVersion: APP_VERSION,
+    reason,
+    detail: detail || null,
+    livePlayback: snap,
+  });
+}
 
 /**
  * 現在の再生セッション・<audio> 要素のライブ診断スナップショットを生成（秘密情報なし）。
@@ -350,6 +390,7 @@ export function buildLivePlaybackSnapshot() {
   } catch {}
 
   const pub = getPublic() || {};
+  const st = appState.get();
   return {
     capturedAt: new Date().toISOString(),
     appVersion: APP_VERSION,
@@ -358,9 +399,10 @@ export function buildLivePlaybackSnapshot() {
     visibilityState: typeof document !== "undefined" ? document.visibilityState : "unknown",
     proxyEnabled: Boolean(pub.driveProxyStreamEnabled),
     enableAudioEffects: Boolean(pub.enableAudioEffects),
-    keyShift: session?.appliedKeyShift ?? appState.get().currentKeyShift ?? 0,
+    keyShift: session?.appliedKeyShift ?? st.currentKeyShift ?? 0,
     sourceType: session?.sourceType || (state.isDirectStream ? "direct_stream" : (state.currentObjectUrl ? "blob" : "none")),
     activeElement: curEl === streamAudioEl ? "streamAudioEl" : (curEl === mainAudioEl ? "mainAudioEl" : "unknown"),
+    isSilentPrimer: isAudioElementPlayingSilentPrimer(curEl),
     isDriveTrack: isDriveTrack(track),
     cached: Boolean(session?.isCached),
     cachedBlobSize: session?.cachedBlobSize ?? null,
@@ -377,8 +419,11 @@ export function buildLivePlaybackSnapshot() {
     bufferedRanges,
     paused: curEl ? Boolean(curEl.paused) : null,
     ended: curEl ? Boolean(curEl.ended) : null,
-    uiIsPlaying: Boolean(appState.get().isPlaying),
+    uiIsPlaying: Boolean(st.isPlaying),
+    playbackStatus: st.playbackStatus || "idle",
+    transitioning: Boolean(state.transitioning),
     userPausedExplicitly: Boolean(state.userPausedExplicitly),
+    lastSwReloadAt: readLastSwReloadAt(),
     readyState: curEl?.readyState ?? null,
     networkState: curEl?.networkState ?? null,
     volume: (curEl && typeof curEl.volume === "number" && isFinite(curEl.volume)) ? Number(curEl.volume.toFixed(3)) : null,
@@ -405,12 +450,15 @@ export function buildLivePlaybackSnapshot() {
  */
 export function getLastPlaybackDiagnostics() {
   const livePlayback = buildLivePlaybackSnapshot();
+  const previousDiagnostics = !lastPlaybackDiagnostics ? loadPersistedPlaybackDiag() : null;
   if (!lastPlaybackDiagnostics) {
-    return {
+    const out = {
       appVersion: APP_VERSION,
       livePlayback,
       artworkDiagnostics: getLastArtworkDiagnostics(),
     };
+    if (previousDiagnostics) out.previousDiagnostics = previousDiagnostics;
+    return out;
   }
   return {
     ...lastPlaybackDiagnostics,
@@ -2155,6 +2203,7 @@ const onStallOrWaiting = (target) => {
           state.stallRecoveryCount++;
           console.warn(`[audio-engine] 再シーク後も進行なし (${posAfter.toFixed(1)}s)。同位置から再接続します (${state.stallRecoveryCount}/${MAX_STALL_RECONNECTS}):`, baseTrackId);
           recordSessionDiagEvent("stall_freeze_reconnect", `pos=${posAfter.toFixed(1)}s`);
+          persistLiveDiagEvent("stall_freeze_reconnect", `pos=${posAfter.toFixed(1)}s`);
           if (baseSession) baseSession.isStale = true;
           loadAndPlay(trackAfter, { startTime: posAfter }).catch((err) => {
             console.warn("[audio-engine] 無音フリーズ再接続失敗:", err);
@@ -2217,12 +2266,17 @@ function startProgressFreezeMonitor() {
     if (isAudioElementPlayingSilentPrimer(el) || el.ended) return;
     if (el.paused) {
       recordSessionDiagEvent("unexpected_pause_detected", `pos=${(el.currentTime || 0).toFixed(1)}s`);
+      persistLiveDiagEvent("unexpected_pause_detected", `pos=${(el.currentTime || 0).toFixed(1)}s`);
       return;
     }
     const curPos = (typeof el.currentTime === "number" && isFinite(el.currentTime)) ? el.currentTime : 0;
     if (progressFreezeLastPos >= 0 && curPos > 0.5 && Math.abs(curPos - progressFreezeLastPos) < 0.05 && !stallRecoveryTimer) {
       const bufEnd = (el.buffered && el.buffered.length > 0) ? el.buffered.end(el.buffered.length - 1).toFixed(1) : "0";
       recordSessionDiagEvent(
+        "silent_freeze_detected",
+        `pos=${curPos.toFixed(1)}s buf=${bufEnd}s rs=${el.readyState} ns=${el.networkState} src=${session?.sourceType || "none"}`
+      );
+      persistLiveDiagEvent(
         "silent_freeze_detected",
         `pos=${curPos.toFixed(1)}s buf=${bufEnd}s rs=${el.readyState} ns=${el.networkState} src=${session?.sourceType || "none"}`
       );
@@ -5986,6 +6040,8 @@ function onPlaying(e) {
 
 function onPause() {
   stopProgressFreezeMonitor();
+  const targetEl = getAudioElement();
+  if (isAudioElementPlayingSilentPrimer(targetEl)) return;
   if (activePlaybackSession && activePlaybackSession.isStale) return;
   if (pendingDriveResume && appState.get().playbackStatus === "drive_reconnect_required") return;
   flushSessionPlayed();
@@ -5994,8 +6050,10 @@ function onPause() {
   //   外部に「pause された」と通知してはいけない。
   if (state.transitioning) return;
 
-  recordSessionDiagEvent("audio_paused_event", state.userPausedExplicitly ? "user" : "system_interruption");
+  const pauseDetail = state.userPausedExplicitly ? "user" : "system_interruption";
+  recordSessionDiagEvent("audio_paused_event", pauseDetail);
   appState.set({ isPlaying: false, loadingTrackId: null, playbackStatus: "paused" });
+  persistLiveDiagEvent("audio_paused_event", pauseDetail);
 
   // ユーザー明示pause・他アプリ割り込み(Twitter動画等)のいずれも playbackState="paused" と
   // アクションハンドラを再同期し、端末プレイヤーからの再生再開を受け取れる状態を維持する。
@@ -6231,6 +6289,10 @@ function onEnded() {
         curTrack.id
       );
       recordSessionDiagEvent(
+        "premature_ended_detected",
+        `pos=${resumePos.toFixed(1)}s/${prematureCheck.expectedDuration.toFixed(1)}s`
+      );
+      persistLiveDiagEvent(
         "premature_ended_detected",
         `pos=${resumePos.toFixed(1)}s/${prematureCheck.expectedDuration.toFixed(1)}s`
       );
