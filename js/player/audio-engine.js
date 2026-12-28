@@ -1221,9 +1221,9 @@ export async function triggerDrivePlaybackReconnect() {
       return false;
     }
 
-    const sessionReady =
-      (typeof isDriveStreamSessionReady === "function" && isDriveStreamSessionReady(token)) ||
-      (await ensureDriveStreamSession(token));
+    // 明示的な再接続時はメモリ上のセッションキャッシュを信用せず、
+    // HttpOnly Cookie を確実に再発行する（Cookie 消失による無限再接続ループ防止）
+    const sessionReady = await ensureDriveStreamSession(token, { force: true, timeoutMs: 5000 });
 
     if (!sessionReady) {
       toast("Drive 中継セッションの確立に失敗しました", "err");
@@ -3128,11 +3128,78 @@ export function attachElementListeners(el) {
     if (session && session.isStale) return;
     const err = curAudio?.error || new Error("HTMLAudioElement error event");
 
-    // ★ Drive Proxy 再生途中の切断判定
+    // ★ Drive Proxy 再生エラー時の 1 回限りのサイレント自動復旧:
+    //   HttpOnly Cookie の消失・短期期限切れや一時的な中継エラーで毎曲モーダルが出るのを防ぐため、
+    //   有効なトークンが残っていればセッション Cookie を force 再発行して 1 回だけ再接続する。
     const isProxyStream = session?.sourceType === "drive_proxy_stream";
     const resumeTime = resolveSafeResumePosition(curAudio, cur);
-    const isMidTrack = resumeTime > 0;
+    const isMidTrack = resumeTime >= 1.5;
 
+    if (
+      isProxyStream &&
+      !session?.proxyErrorRetried &&
+      !pendingDriveResume &&
+      !state.userPausedExplicitly &&
+      cur?.id &&
+      typeof getDriveToken === "function" &&
+      typeof ensureDriveStreamSession === "function" &&
+      typeof getDriveProxyStreamUrl === "function"
+    ) {
+      if (session) session.proxyErrorRetried = true;
+      try {
+        const token = await getDriveToken({ allowSilentRefresh: true });
+        if (
+          token &&
+          !state.userPausedExplicitly &&
+          session === activePlaybackSession &&
+          !session.isStale
+        ) {
+          const refreshed = await ensureDriveStreamSession(token, { force: true, timeoutMs: 5000 });
+          if (
+            refreshed &&
+            !state.userPausedExplicitly &&
+            session === activePlaybackSession &&
+            !session.isStale
+          ) {
+            const retryBaseUrl = getDriveProxyStreamUrl(cur);
+            if (retryBaseUrl) {
+              const sep = retryBaseUrl.includes("?") ? "&" : "?";
+              const bustUrl = `${retryBaseUrl}${sep}_r=${Date.now()}`;
+              recordSessionDiagEvent("proxy_error_silent_refresh_retry", `${cur.id}@${resumeTime.toFixed(1)}`);
+              session.proxyNudgeInProgress = true;
+              curAudio.preload = "auto";
+              curAudio.src = bustUrl;
+              curAudio.load();
+              if (resumeTime > 0) {
+                const onRetryMeta = () => {
+                  if (session !== activePlaybackSession || session.isStale || state.userPausedExplicitly) return;
+                  try { curAudio.currentTime = resumeTime; } catch {}
+                };
+                curAudio.addEventListener("loadedmetadata", onRetryMeta, { once: true });
+              }
+              startPlayingWatchdog(state.currentPlayAttemptId, cur, resumeTime, true);
+              const rp = curAudio.play();
+              if (rp && typeof rp.then === "function") {
+                rp.then(() => {
+                  session.proxyNudgeInProgress = false;
+                  if (session !== activePlaybackSession || session.isStale || state.userPausedExplicitly) return;
+                  armResumeWatchdog();
+                }).catch(() => {
+                  session.proxyNudgeInProgress = false;
+                });
+              } else {
+                session.proxyNudgeInProgress = false;
+              }
+              return;
+            }
+          }
+        }
+      } catch (retryErr) {
+        console.warn("[audio-engine] Drive proxy silent refresh retry 失敗:", retryErr);
+      }
+    }
+
+    // ★ Drive Proxy 再生途中の切断判定
     if (isProxyStream && isMidTrack && !pendingDriveResume) {
       const classification = classifyDriveStreamError(err, {
         mediaErrorCode: curAudio?.error?.code,
@@ -4204,6 +4271,9 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
     appState.set({ currentKeyShift: 0 });
   } else if (isDirectStream) {
     teardownStandby();
+    if (mainAudioEl && !mainAudioEl.paused) {
+      try { mainAudioEl.pause(); } catch {}
+    }
     setActiveAudioElement(streamAudioEl);
     session.activeElement = streamAudioEl;
     const isProxyUrl = typeof url === "string" && url.startsWith("/api/drive-stream");
@@ -5508,6 +5578,15 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
               if (!sessionOk) {
                 logPerfMark(track.id, "proxy_session_fetch", t0);
                 sessionOk = await ensureDriveStreamSession(token);
+                // 一時的なモバイル回線タイムアウト / 5xx で毎曲モーダルを出さないよう 1 回だけリトライ
+                if (!sessionOk && myToken === state.transitionToken && !state.userPausedExplicitly) {
+                  const lastDiag = typeof getLastDriveSessionDiagnostic === "function" ? getLastDriveSessionDiagnostic() : null;
+                  const isClientAuthErr = lastDiag?.proxyResponseCode === 400 || lastDiag?.proxyResponseCode === 401 || lastDiag?.proxyResponseCode === 403;
+                  if (!isClientAuthErr && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+                    logPerfMark(track.id, "proxy_session_retry", t0);
+                    sessionOk = await ensureDriveStreamSession(token, { force: true, timeoutMs: 5000 });
+                  }
+                }
               }
               if (sessionOk && myToken === state.transitionToken) {
                 session.proxySessionCreated = true;
@@ -5583,6 +5662,14 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
             try { audioEl.pause(); audioEl.loop = false; audioEl.removeAttribute("src"); } catch {}
           }
           if (pub.driveProxyStreamEnabled) {
+            if (state.userPausedExplicitly) {
+              session.playbackStatus = "paused";
+              appState.set({ isPlaying: false, loadingTrackId: null, playbackStatus: "paused", currentTime: startTime || 0 });
+              if (navigator.mediaSession) {
+                try { navigator.mediaSession.playbackState = "paused"; } catch {}
+              }
+              return;
+            }
             const lastDiag = typeof getLastDriveSessionDiagnostic === "function" ? getLastDriveSessionDiagnostic() : null;
             const classification = classifyDriveStreamError(driveErr, {
               isMidTrack: (startTime || 0) > 0,
