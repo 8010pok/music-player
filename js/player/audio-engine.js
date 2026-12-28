@@ -249,11 +249,27 @@ export function isCachedBlobSuspect(blob, track = null) {
   return false;
 }
 
-const MAX_DETACH_BLOB_BYTES = 100 * 1024 * 1024; // 100MB
+const MAX_DETACH_BLOB_BYTES = 100 * 1024 * 1024; // 100MB (PC)
+const MAX_DETACH_BLOB_BYTES_APPLE = 16 * 1024 * 1024; // 16MB (iPhone/iPad WebKit OOM防止)
+
+function getMaxDetachBlobBytes() {
+  return isAppleDevice() ? MAX_DETACH_BLOB_BYTES_APPLE : MAX_DETACH_BLOB_BYTES;
+}
+
+function isGarbageHeadBytes(head) {
+  let headStr = "";
+  for (let i = 0; i < Math.min(head.length, 32); i++) {
+    headStr += String.fromCharCode(head[i]);
+  }
+  const trimmed = headStr.trimStart().toLowerCase();
+  return trimmed.startsWith("<!doctype") || trimmed.startsWith("<html") || trimmed.startsWith('{"error"');
+}
 
 /**
  * iOS / iPadOS WebKit の IndexedDB ファイルバック Blob ハンドル失効・途中読出停止を防ぐため、
- * Blob をインメモリ ArrayBuffer にデタッチしつつ先頭マジックバイト検証と MIME 補正を行う。
+ * 小〜中サイズ (Apple 16MB 以下) はインメモリ ArrayBuffer にデタッチしつつマジックバイト検証と MIME 補正を行う。
+ * 大容量 FLAC 等 (>16MB on Apple) は全量二重コピーによる Jetsam OOM クラッシュを防ぐため、
+ * 先頭 64 バイトのみ読み出して検証しゼロコピー slice で MIME 補正する。
  * HTML/JSON 等の不正データが紛れ込んでいた場合は null を返す。
  * @param {Blob|null} blob
  * @param {object|null} [track]
@@ -265,19 +281,38 @@ export async function detachIdbBlobForPlayback(blob, track = null) {
   if (blob._detachedInMemory) {
     return ensurePlayableAudioBlob(blob, track);
   }
-  if (typeof blob.arrayBuffer !== "function" || blob.size > MAX_DETACH_BLOB_BYTES) {
-    return ensurePlayableAudioBlob(blob, track);
+  // 大容量 Blob (>16MB on Apple / >100MB on PC) は全量 arrayBuffer コピーせず先頭64バイトのみ検証
+  if (typeof blob.arrayBuffer !== "function" || blob.size > getMaxDetachBlobBytes()) {
+    try {
+      if (typeof blob.slice === "function") {
+        const headSlice = blob.slice(0, Math.min(blob.size, 64));
+        if (typeof headSlice.arrayBuffer === "function") {
+          const headAb = await headSlice.arrayBuffer();
+          const head = new Uint8Array(headAb);
+          if (isGarbageHeadBytes(head)) return null;
+          const detectedMime = detectAudioMimeFromMagic(head) || resolvePlayableAudioMime(track);
+          if (detectedMime && blob.type !== detectedMime) {
+            const relabeled = blob.slice(0, blob.size, detectedMime);
+            try { relabeled._headerVerified = true; } catch {}
+            return relabeled;
+          }
+        }
+      }
+      const playable = ensurePlayableAudioBlob(blob, track);
+      if (playable) {
+        try { playable._headerVerified = true; } catch {}
+      }
+      return playable;
+    } catch (err) {
+      console.warn("[audio-engine] 大容量 Blob ヘッダ検証失敗:", track?.id, err);
+      return null;
+    }
   }
   try {
     const ab = await blob.arrayBuffer();
     if (!ab || ab.byteLength <= 0) return null;
     const head = new Uint8Array(ab, 0, Math.min(ab.byteLength, 64));
-    let headStr = "";
-    for (let i = 0; i < Math.min(head.length, 32); i++) {
-      headStr += String.fromCharCode(head[i]);
-    }
-    const trimmed = headStr.trimStart().toLowerCase();
-    if (trimmed.startsWith("<!doctype") || trimmed.startsWith("<html") || trimmed.startsWith('{"error"')) {
+    if (isGarbageHeadBytes(head)) {
       return null;
     }
     const detectedMime = detectAudioMimeFromMagic(head) || resolvePlayableAudioMime(track);
@@ -307,7 +342,7 @@ function getUsableMemoryBlob(track) {
     if (isDriveTrack(track)) deleteCachedBlob(track.id).catch(() => {});
     return null;
   }
-  if (isAppleDevice() && !memBlob._detachedInMemory) {
+  if (isAppleDevice() && !memBlob._detachedInMemory && !memBlob._headerVerified) {
     return null;
   }
   return memBlob;
@@ -1934,7 +1969,8 @@ const prewarmCache = new Map();
 const MAX_PREWARM_ENTRIES = 30;
 
 function trimPrewarmCache() {
-  while (prewarmCache.size > MAX_PREWARM_ENTRIES) {
+  const maxEntries = isAppleDevice() ? 2 : MAX_PREWARM_ENTRIES;
+  while (prewarmCache.size > maxEntries) {
     const oldestKey = prewarmCache.keys().next().value;
     const e = prewarmCache.get(oldestKey);
     if (e && e.objectUrl) {
@@ -1975,7 +2011,7 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
           evictMemoryBlob(trackId);
           if (isDrive) deleteCachedBlob(trackId).catch(() => {});
         } else {
-          if (isAppleDevice() && !memBlob._detachedInMemory) {
+          if (isAppleDevice() && !memBlob._detachedInMemory && !memBlob._headerVerified) {
             memBlob = await detachIdbBlobForPlayback(memBlob, trackObj);
             if (!memBlob || prewarmCache.get(trackId) !== entry) {
               if (prewarmCache.get(trackId) === entry) prewarmCache.delete(trackId);
@@ -2066,7 +2102,7 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
         if (prewarmCache.get(trackId) === entry) prewarmCache.delete(trackId);
         return null;
       }
-      if (isAppleDevice() && !blob._detachedInMemory) {
+      if (isAppleDevice() && !blob._detachedInMemory && !blob._headerVerified) {
         blob = await detachIdbBlobForPlayback(blob, trackObj);
         if (!blob || prewarmCache.get(trackId) !== entry) {
           if (prewarmCache.get(trackId) === entry) prewarmCache.delete(trackId);
@@ -2101,7 +2137,8 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
  */
 export function prewarmTracks(trackIds, limit = 5) {
   if (!Array.isArray(trackIds)) return;
-  const max = Math.min(Math.max(1, limit), 5);
+  const requested = Math.min(Math.max(1, limit), 5);
+  const max = isAppleDevice() ? 1 : requested;
   const targets = trackIds.slice(0, max);
   for (const id of targets) {
     if (id) prewarmTrack(id, { onlyIfCached: true });
@@ -2605,32 +2642,21 @@ export async function attemptCachedBlobRecovery(session, track, myAttemptId, tri
           } catch {}
           if (freshBlob && freshBlob.size > 0) {
             try {
-              const ab = await freshBlob.arrayBuffer();
-              if (ab && ab.byteLength > 0) {
-                const head = new Uint8Array(ab.slice(0, 64));
-                let headStr = "";
-                for (let i = 0; i < Math.min(head.length, 32); i++) {
-                  headStr += String.fromCharCode(head[i]);
+              const cleanBlob = await detachIdbBlobForPlayback(freshBlob, track);
+              if (cleanBlob) {
+                const detectedMime = cleanBlob.type || resolvePlayableAudioMime(track);
+                putMemoryBlob(track.id, cleanBlob);
+                if (freshBlob.type !== detectedMime) {
+                  await saveBlob(track.id, cleanBlob).catch(() => {});
                 }
-                const trimmed = headStr.trimStart().toLowerCase();
-                const isGarbage = trimmed.startsWith("<!doctype") || trimmed.startsWith("<html") || trimmed.startsWith('{"error"');
-                if (!isGarbage) {
-                  const detectedMime = detectAudioMimeFromMagic(head) || resolvePlayableAudioMime(track);
-                  const cleanBlob = new Blob([ab], { type: detectedMime });
-                  try { cleanBlob._detachedInMemory = true; } catch {}
-                  putMemoryBlob(track.id, cleanBlob);
-                  if (freshBlob.type !== detectedMime) {
-                    await saveBlob(track.id, cleanBlob).catch(() => {});
-                  }
-                  if (session !== activePlaybackSession || (myAttemptId && myAttemptId !== state.currentPlayAttemptId)) {
-                    return false;
-                  }
-                  console.warn(`[audio-engine] cached_blob 再生エラー (code=${code}) を検知。Blob を再読込・MIME補正(${detectedMime})して自動復旧します:`, track.id);
-                  recordSessionDiagEvent("cached_blob_recovery_detached", detectedMime);
-                  session.isStale = true;
-                  await loadAndPlay(track, { startTime: resumeTime });
-                  return true;
+                if (session !== activePlaybackSession || (myAttemptId && myAttemptId !== state.currentPlayAttemptId)) {
+                  return false;
                 }
+                console.warn(`[audio-engine] cached_blob 再生エラー (code=${code}) を検知。Blob を再読込・MIME補正(${detectedMime})して自動復旧します:`, track.id);
+                recordSessionDiagEvent("cached_blob_recovery_detached", detectedMime);
+                session.isStale = true;
+                await loadAndPlay(track, { startTime: resumeTime });
+                return true;
               }
             } catch (readErr) {
               console.warn("[audio-engine] cached_blob ArrayBuffer 読出失敗（破損/失効キャッシュ）:", track.id, readErr);
@@ -3975,7 +4001,7 @@ function schedulePreload() {
         return;
       }
       let blob = rawBlob;
-      if (isAppleDevice() && !blob._detachedInMemory) {
+      if (isAppleDevice() && !blob._detachedInMemory && !blob._headerVerified) {
         blob = await detachIdbBlobForPlayback(blob, track);
         if (token !== state.preloadToken) return;
         if (!blob) {
@@ -5262,7 +5288,7 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
           deleteCachedBlob(track.id).catch(() => {});
         }
       } else {
-        if (isAppleDevice() && !memBlob._detachedInMemory) {
+        if (isAppleDevice() && !memBlob._detachedInMemory && !memBlob._headerVerified) {
           const detached = await detachIdbBlobForPlayback(memBlob, track);
           if (detached) {
             memBlob = detached;
@@ -5515,7 +5541,7 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
         }
         return;
       }
-      if (isAppleDevice() && !blob._detachedInMemory) {
+      if (isAppleDevice() && !blob._detachedInMemory && !blob._headerVerified) {
         const detached = await detachIdbBlobForPlayback(blob, track);
         if (detached) {
           blob = detached;

@@ -257,8 +257,12 @@ export function isSuspectPartialHeaderDuration(track) {
  * @param {Blob} blob
  * @param {object} [extraPatch]
  */
+const _metaBgInFlight = new Set();
+
 function ensureTrackMetadataInBackground(id, blob, extraPatch = null) {
   if (!id || !blob) return;
+  if (_metaBgInFlight.has(id)) return;
+  _metaBgInFlight.add(id);
   (async () => {
     try {
       const track = await getTrack(id);
@@ -345,6 +349,8 @@ function ensureTrackMetadataInBackground(id, blob, extraPatch = null) {
       }
     } catch (e) {
       console.warn("[library-db] メタデータ自動補完スキップ:", e);
+    } finally {
+      _metaBgInFlight.delete(id);
     }
   })();
 }
@@ -609,28 +615,53 @@ export async function getTrack(id) {
   return t;
 }
 
-// インメモリ Blob LRU キャッシュ (PC: 最大 10 曲 / iPhone・iPad: 最大 3 曲で WebKit メモリ圧迫・音声プロセス切断を防止)
+// インメモリ Blob LRU キャッシュ (PC: 最大 10 曲 / iPhone・iPad: 最大 2 曲かつ合計 48MB・単曲 24MB 以下で WebKit OOM を防止)
 const _memoryBlobCache = new Map();
-function getMaxMemoryBlobCache() {
+const MAX_APPLE_SINGLE_BLOB_BYTES = 24 * 1024 * 1024;
+const MAX_APPLE_TOTAL_BLOB_BYTES = 48 * 1024 * 1024;
+
+function isAppleTouchDevice() {
   try {
     if (typeof navigator !== "undefined") {
       const ua = navigator.userAgent || "";
-      const isAppleTouch = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1);
-      if (isAppleTouch) return 3;
+      return /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1);
     }
   } catch {}
-  return 10;
+  return false;
+}
+
+function getMaxMemoryBlobCache() {
+  return isAppleTouchDevice() ? 2 : 10;
+}
+
+function getMemoryBlobTotalBytes() {
+  let total = 0;
+  for (const b of _memoryBlobCache.values()) {
+    total += (typeof b?.size === "number" && isFinite(b.size)) ? b.size : 0;
+  }
+  return total;
 }
 
 export function putMemoryBlob(id, blob) {
   if (!id || !blob || (typeof blob.size === "number" && blob.size <= 0)) return;
+  const apple = isAppleTouchDevice();
   const maxEntries = getMaxMemoryBlobCache();
   if (_memoryBlobCache.has(id)) {
     _memoryBlobCache.delete(id);
   }
+  // iPhone/iPad では 24MB 超の大容量 FLAC を JS メモリへ常駐させない（IndexedDB から都度参照）
+  if (apple && typeof blob.size === "number" && blob.size > MAX_APPLE_SINGLE_BLOB_BYTES) {
+    return;
+  }
   while (_memoryBlobCache.size >= maxEntries) {
     const oldestKey = _memoryBlobCache.keys().next().value;
     _memoryBlobCache.delete(oldestKey);
+  }
+  if (apple && typeof blob.size === "number") {
+    while (_memoryBlobCache.size > 0 && getMemoryBlobTotalBytes() + blob.size > MAX_APPLE_TOTAL_BLOB_BYTES) {
+      const oldestKey = _memoryBlobCache.keys().next().value;
+      _memoryBlobCache.delete(oldestKey);
+    }
   }
   _memoryBlobCache.set(id, blob);
 }

@@ -613,5 +613,39 @@ test("6-5. audio-engine.js: armResumeWatchdog 誤停止防止とバックグラ�
   ok(aeCode.includes('persistLiveDiagEvent("beforeunload")'), "beforeunload must persist live diagnostic snapshot");
 });
 
+await asyncTest("6-6. iOS WebKit OOM クラッシュ防止: 大容量 FLAC の全量コピー回避・プリウォーム上限・メモリバイト上限・メタ解析重複防止", async () => {
+  const aeCode = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf-8");
+  const dbCode = fs.readFileSync(path.join(__dirname, "../js/store/library-db.js"), "utf-8");
+
+  ok(aeCode.includes("MAX_DETACH_BLOB_BYTES_APPLE"), "audio-engine must cap full ArrayBuffer detach on Apple devices");
+  ok(aeCode.includes("const maxEntries = isAppleDevice() ? 2 : MAX_PREWARM_ENTRIES;"), "prewarmCache must cap to 2 entries on Apple devices");
+  ok(aeCode.includes("const max = isAppleDevice() ? 1 : requested;"), "prewarmTracks must cap to 1 track on Apple devices");
+  ok(aeCode.includes("blob.slice(0, Math.min(blob.size, 64))"), "large blobs must only read 64-byte header slice");
+  ok(dbCode.includes("MAX_APPLE_SINGLE_BLOB_BYTES"), "library-db must skip caching giant single FLAC blobs in RAM on Apple devices");
+  ok(dbCode.includes("MAX_APPLE_TOTAL_BLOB_BYTES"), "library-db must enforce total memory cache byte cap on Apple devices");
+  ok(dbCode.includes("_metaBgInFlight"), "library-db must deduplicate background metadata parsing per track");
+
+  // 大容量 Blob が全量 arrayBuffer() を呼ばずに先頭 64 バイト slice のみで検証されること
+  let fullCopyCalled = false;
+  let sliceCalled = false;
+  const fakeLargeFlac = {
+    size: 120 * 1024 * 1024,
+    type: "application/octet-stream",
+    arrayBuffer: async () => { fullCopyCalled = true; throw new Error("must not call full arrayBuffer"); },
+    slice: (start, end, type) => {
+      sliceCalled = true;
+      if (type) return { size: end - start, type, slice: fakeLargeFlac.slice };
+      return {
+        arrayBuffer: async () => new Uint8Array([0x66, 0x4c, 0x61, 0x43, 0, 0, 0, 0x22]).buffer,
+      };
+    },
+  };
+  const verified = await detachIdbBlobForPlayback(fakeLargeFlac, { id: "gd-large-flac", format: "flac" });
+  strictEqual(fullCopyCalled, false, "oversized blob must never call full arrayBuffer()");
+  strictEqual(sliceCalled, true, "oversized blob must verify header via slice()");
+  strictEqual(verified.type, "audio/flac", "oversized blob must relabel MIME to audio/flac");
+  strictEqual(verified._headerVerified, true, "oversized blob must be flagged _headerVerified");
+});
+
 console.log(`\niPad Playback & Skip Guard テスト: ${passed} 件 PASSED ✓`);
 process.exit(0);
