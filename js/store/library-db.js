@@ -615,7 +615,7 @@ export async function getTrack(id) {
   return t;
 }
 
-// インメモリ Blob LRU キャッシュ (PC: 最大 10 曲 / iPhone・iPad: 最大 2 曲かつ合計 48MB・単曲 24MB 以下で WebKit OOM を防止)
+// インメモリ Blob LRU キャッシュ (PC: 最大 10 曲 / iPhone・iPad: 最大 3 曲、RAM展開済みBlobは単曲 24MB・合計 48MB 以下で WebKit OOM を防止)
 const _memoryBlobCache = new Map();
 const MAX_APPLE_SINGLE_BLOB_BYTES = 24 * 1024 * 1024;
 const MAX_APPLE_TOTAL_BLOB_BYTES = 48 * 1024 * 1024;
@@ -631,13 +631,15 @@ function isAppleTouchDevice() {
 }
 
 function getMaxMemoryBlobCache() {
-  return isAppleTouchDevice() ? 2 : 10;
+  return isAppleTouchDevice() ? 3 : 10;
 }
 
 function getMemoryBlobTotalBytes() {
   let total = 0;
   for (const b of _memoryBlobCache.values()) {
-    total += (typeof b?.size === "number" && isFinite(b.size)) ? b.size : 0;
+    if (b && b._detachedInMemory && typeof b.size === "number" && isFinite(b.size)) {
+      total += b.size;
+    }
   }
   return total;
 }
@@ -649,15 +651,16 @@ export function putMemoryBlob(id, blob) {
   if (_memoryBlobCache.has(id)) {
     _memoryBlobCache.delete(id);
   }
-  // iPhone/iPad では 24MB 超の大容量 FLAC を JS メモリへ常駐させない（IndexedDB から都度参照）
-  if (apple && typeof blob.size === "number" && blob.size > MAX_APPLE_SINGLE_BLOB_BYTES) {
+  // iPhone/iPad では RAM 展開済み (_detachedInMemory) の 24MB 超 Blob を常駐させない
+  // （ゼロコピーのファイルバック Blob / _headerVerified は JS ヒープを消費しないためキャッシュ可）
+  if (apple && blob._detachedInMemory && typeof blob.size === "number" && blob.size > MAX_APPLE_SINGLE_BLOB_BYTES) {
     return;
   }
   while (_memoryBlobCache.size >= maxEntries) {
     const oldestKey = _memoryBlobCache.keys().next().value;
     _memoryBlobCache.delete(oldestKey);
   }
-  if (apple && typeof blob.size === "number") {
+  if (apple && blob._detachedInMemory && typeof blob.size === "number") {
     while (_memoryBlobCache.size > 0 && getMemoryBlobTotalBytes() + blob.size > MAX_APPLE_TOTAL_BLOB_BYTES) {
       const oldestKey = _memoryBlobCache.keys().next().value;
       _memoryBlobCache.delete(oldestKey);

@@ -618,8 +618,8 @@ await asyncTest("6-6. iOS WebKit OOM クラッシュ防止: 大容量 FLAC の�
   const dbCode = fs.readFileSync(path.join(__dirname, "../js/store/library-db.js"), "utf-8");
 
   ok(aeCode.includes("MAX_DETACH_BLOB_BYTES_APPLE"), "audio-engine must cap full ArrayBuffer detach on Apple devices");
-  ok(aeCode.includes("const maxEntries = isAppleDevice() ? 2 : MAX_PREWARM_ENTRIES;"), "prewarmCache must cap to 2 entries on Apple devices");
-  ok(aeCode.includes("const max = isAppleDevice() ? 1 : requested;"), "prewarmTracks must cap to 1 track on Apple devices");
+  ok(aeCode.includes("const maxEntries = isAppleDevice() ? 5 : MAX_PREWARM_ENTRIES;"), "prewarmCache must cap to 5 entries on Apple devices");
+  ok(aeCode.includes("const max = isAppleDevice() ? Math.min(requested, 3) : requested;"), "prewarmTracks must cap to 3 tracks on Apple devices");
   ok(aeCode.includes("blob.slice(0, Math.min(blob.size, 64))"), "large blobs must only read 64-byte header slice");
   ok(dbCode.includes("MAX_APPLE_SINGLE_BLOB_BYTES"), "library-db must skip caching giant single FLAC blobs in RAM on Apple devices");
   ok(dbCode.includes("MAX_APPLE_TOTAL_BLOB_BYTES"), "library-db must enforce total memory cache byte cap on Apple devices");
@@ -645,6 +645,36 @@ await asyncTest("6-6. iOS WebKit OOM クラッシュ防止: 大容量 FLAC の�
   strictEqual(sliceCalled, true, "oversized blob must verify header via slice()");
   strictEqual(verified.type, "audio/flac", "oversized blob must relabel MIME to audio/flac");
   strictEqual(verified._headerVerified, true, "oversized blob must be flagged _headerVerified");
+});
+
+await asyncTest("6-7. 二重連続再生防止・端末プレイヤー(stale/errored)復帰・高速プロキシ曲間遷移の検証", async () => {
+  // 1. ストリーミング曲で実尺(elDur)の終端に到達しており、track.duration との差が軽微 (85%以上) なら premature と誤判定しないこと
+  const resMinorMismatch = detectPrematureEnded(
+    { currentTime: 220.0, duration: 220.2 },
+    { id: "gd-mismatch-1", duration: 240 },
+    { sourceType: "drive_proxy_stream" }
+  );
+  strictEqual(resMinorMismatch.premature, false, "Minor metadata duration mismatch at real stream EOF must not trigger replay");
+
+  // 2. 端末プレイヤー (fromUserGesture=false) でも stale / errored セッションから loadAndPlay で復帰できること
+  _setAudioElementsForTest(mockMainEl, mockStreamEl);
+  const track = { id: "ext-stale-recover-1", title: "Stale Session Track", duration: 180 };
+  putMemoryBlob(track.id, new Blob(["ID3-mock-mp3-data"], { type: "audio/mpeg" }));
+  appState.set({ currentTrack: track, duration: 180, currentTime: 42, isPlaying: false, playbackStatus: "error" });
+  const staleSess = beginPlaybackSession(track, 0, 0);
+  staleSess.isStale = true;
+  staleSess.playbackStatus = "error";
+  mockMainEl.paused = true;
+  mockMainEl.playImpl = async () => { mockMainEl.paused = false; };
+  const okRecover = await executePlay(); // fromUserGesture=false (端末プレイヤー)
+  strictEqual(okRecover, true, "external MediaSession executePlay must recover from stale/errored session");
+  ok(getCurrentPlaybackSession() !== staleSess, "must replace stale session with fresh session");
+  mockMainEl.playImpl = null;
+
+  // 3. onEnded の同一要素リトライは ended 要素の終端巻き戻しを禁止していること
+  const aeCode = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf-8");
+  ok(aeCode.includes("canRetrySameElement"), "onEnded must guard against ended-element rewind double play");
+  ok(aeCode.includes("preloaded_play_rejected_constraint"), "playPreloadedSync must keep MediaSession alive on constraint errors");
 });
 
 console.log(`\niPad Playback & Skip Guard テスト: ${passed} 件 PASSED ✓`);

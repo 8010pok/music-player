@@ -66,6 +66,7 @@ import {
   detectAudioMimeFromMagic,
   getDriveStreamSessionStatus,
   isDriveStreamSessionReady,
+  ensureDriveStreamSession,
   getDriveProxyStreamUrl,
   getLastSilentRefreshFailure,
   getLastTokenResolution,
@@ -1969,7 +1970,7 @@ const prewarmCache = new Map();
 const MAX_PREWARM_ENTRIES = 30;
 
 function trimPrewarmCache() {
-  const maxEntries = isAppleDevice() ? 2 : MAX_PREWARM_ENTRIES;
+  const maxEntries = isAppleDevice() ? 5 : MAX_PREWARM_ENTRIES;
   while (prewarmCache.size > maxEntries) {
     const oldestKey = prewarmCache.keys().next().value;
     const e = prewarmCache.get(oldestKey);
@@ -2138,7 +2139,7 @@ export function prewarmTrack(trackId, { onlyIfCached = false } = {}) {
 export function prewarmTracks(trackIds, limit = 5) {
   if (!Array.isArray(trackIds)) return;
   const requested = Math.min(Math.max(1, limit), 5);
-  const max = isAppleDevice() ? 1 : requested;
+  const max = isAppleDevice() ? Math.min(requested, 3) : requested;
   const targets = trackIds.slice(0, max);
   for (const id of targets) {
     if (id) prewarmTrack(id, { onlyIfCached: true });
@@ -3645,6 +3646,21 @@ export async function setQueueAndPlay(tracks, startIndex = 0) {
     return;
   }
 
+  // 2.5. 未キャッシュ確定 (cached === false) の Drive 曲でプロキシセッション確立済みなら同期開始
+  const pubStart = getPublic() || {};
+  if (
+    pubStart.driveProxyStreamEnabled &&
+    isDriveTrack(cur) &&
+    cur.cached === false &&
+    isDriveStreamSessionReady()
+  ) {
+    const proxyUrl = getDriveProxyStreamUrl(cur);
+    if (proxyUrl) {
+      playPreloadedSync(state.queueIndex, cur, proxyUrl, { isDirectStream: true });
+      return;
+    }
+  }
+
   // 3. まだメモリにない場合: ユーザー操作コンテキスト内で同期プライミングを行い
   //    ブラウザの User Gesture 失効を防ぎ、ワンタップで即座に再生させる
   primeAudioElement();
@@ -3713,6 +3729,20 @@ export async function playNext() {
       prewarmCache.delete(t.id);
       noteTransition("next", "preloaded", t);
       playPreloadedSync(next, t, prewarmed.objectUrl, { isDirectStream: prewarmed.isStream });
+      return;
+    }
+  }
+  const pubNext = getPublic() || {};
+  if (
+    pubNext.driveProxyStreamEnabled &&
+    isDriveTrack(t) &&
+    isDriveStreamSessionReady() &&
+    !t.cached
+  ) {
+    const proxyUrl = getDriveProxyStreamUrl(t);
+    if (proxyUrl) {
+      noteTransition("next", "preloaded", t);
+      playPreloadedSync(next, t, proxyUrl, { isDirectStream: true });
       return;
     }
   }
@@ -4205,6 +4235,10 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
           session.playbackStatus = "playing";
           session.playingAt = Date.now();
         }
+        if (navigator.mediaSession) {
+          try { navigator.mediaSession.playbackState = "playing"; } catch {}
+        }
+        ensureMediaSessionActions();
         hydrateTrackMetadata(track?.id);
         // 再生回数 / 最終再生日時を更新 (await 不要、失敗は無視)
         updateTrack(track.id, {
@@ -4217,7 +4251,26 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
       .catch(async (e) => {
         logPlaybackEvent("play_rejected", { targetEl: audioEl, track, attemptId: myAttemptId, error: e, playPromiseResult: `rejected: ${e?.name || e?.message || e}` });
         clearTransitioning();
+        clearPlayingWatchdog();
         if (await attemptCachedBlobRecovery(session, track, myAttemptId, e)) {
+          return;
+        }
+        if (e?.name === "NotAllowedError" || e?.name === "AbortError") {
+          persistLiveDiagEvent("preloaded_play_rejected_constraint", `${e.name}:${track?.id || ""}`);
+          if (session) {
+            session.playbackStatus = "paused";
+          }
+          markPendingExternalResume(session);
+          appState.set({
+            isPlaying: false,
+            loadingTrackId: null,
+            playbackStatus: "paused",
+          });
+          if (navigator.mediaSession) {
+            try { navigator.mediaSession.playbackState = "paused"; } catch {}
+          }
+          ensureMediaSessionActions();
+          updateMediaPositionState({ position: 0, duration: track.duration });
           return;
         }
         if (session) {
@@ -4343,16 +4396,15 @@ function advanceFromEnded() {
     }
   }
 
-  // バックグラウンドで未キャッシュの Drive 曲を次曲へ切り替える際、
-  // await を挟むと iOS/iPadOS が AudioSession を停止・拒絶するため、
-  // 既にプロキシセッションが確立済みなら同期パスで /api/drive-stream を即座に開始する。
+  // 未キャッシュの Drive 曲を次曲へ切り替える際、フォアグラウンド・バックグラウンド問わず
+  // 既にプロキシセッションが確立済みなら await を挟まず同期パスで /api/drive-stream を即座に開始する。
+  // （キャッシュ済みの曲は上の preloadUrl / memBlob / prewarmCache が先にヒットするため競合しない）
   const pubEnded = getPublic() || {};
   if (
     pubEnded.driveProxyStreamEnabled &&
     isDriveTrack(track) &&
     isDriveStreamSessionReady() &&
-    typeof document !== "undefined" &&
-    document.hidden
+    !track.cached
   ) {
     const proxyUrl = getDriveProxyStreamUrl(track);
     if (proxyUrl) {
@@ -4440,6 +4492,7 @@ export function executePause() {
   recordSessionDiagEvent("media_session_pause_received");
 
   state.userPausedExplicitly = true;
+  state.transitioning = false;
   state.externalPlayInFlight = false;
   state.externalPlayInFlightAt = 0;
   clearPendingExternalResume();
@@ -4531,20 +4584,20 @@ export async function executePlay(options = {}) {
   const isSessionStale = Boolean(session && session.isStale);
   const isSessionErrored = Boolean(session && session.playbackStatus === "error");
 
-  if (isSessionStale || isCurElErrored || (fromUserGesture && isSessionErrored)) {
+  if (isSessionStale || isCurElErrored || isSessionErrored) {
     if (pendingDriveResume && pendingDriveResume.trackId === curTrack.id) {
       primeAudioElement();
       const resumeTime = pendingDriveResume.time || appState.get().currentTime || 0;
       await loadAndPlay(curTrack, { startTime: resumeTime });
       return true;
     }
-    if ((isCurElErrored || (fromUserGesture && isSessionErrored)) && !state.transitioning) {
+    if (!state.transitioning) {
       primeAudioElement();
       const resumeTime = resolveSafeResumePosition(curEl, curTrack);
       await loadAndPlay(curTrack, { startTime: resumeTime });
       return true;
     }
-    if (isSessionStale) return false;
+    return false;
   }
 
   if (!curEl || (curEl !== mainAudioEl && curEl !== streamAudioEl)) return false;
@@ -4564,9 +4617,8 @@ export async function executePlay(options = {}) {
       curEl.networkState === 3 ||
       curEl.ended ||
       (
-        fromUserGesture &&
         session?.sourceType === "drive_proxy_stream" &&
-        (curEl.readyState === 0 || (typeof isDriveStreamSessionReady === "function" && !isDriveStreamSessionReady()))
+        (curEl.readyState === 0 || (fromUserGesture && typeof isDriveStreamSessionReady === "function" && !isDriveStreamSessionReady()))
       )
     )
   );
@@ -5375,7 +5427,6 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
               session.proxySessionCreated = false;
               session.proxyRequestStarted = false;
               logPerfMark(track.id, "proxy_session_check", t0);
-              const { ensureDriveStreamSession, getDriveProxyStreamUrl, isDriveStreamSessionReady } = await import("../gdrive/drive-service.js");
               // セッションが事前確立済みなら 0ms で完了。未確立の場合のみ初期化（標準3500msタイムアウト）
               let sessionOk = isDriveStreamSessionReady();
               if (!sessionOk) {
@@ -5762,9 +5813,20 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
       console.log(`[AudioPerf] [${track.id}] tap → play_called: +${(performance.now() - t0).toFixed(1)}ms`);
     }
 
+    if (state.userPausedExplicitly) {
+      clearTransitioning();
+      clearPlayingWatchdog();
+      if (session) session.playbackStatus = "paused";
+      appState.set({ isPlaying: false, loadingTrackId: null, playbackStatus: "paused" });
+      if (navigator.mediaSession) {
+        try { navigator.mediaSession.playbackState = "paused"; } catch {}
+      }
+      ensureMediaSessionActions();
+      return;
+    }
+
     startPlayingWatchdog(myAttemptId, track, startTime, isDirectStream);
 
-    state.userPausedExplicitly = false;
     try {
       const p = audioEl.play();
       if (p && typeof p.then === "function") {
@@ -6318,6 +6380,11 @@ export function detectPrematureEnded(el, track, session) {
   if (expectedDur < 15) {
     return { premature: false, currentTime: cur, expectedDuration: expectedDur, isTruncatedDriveCache: false };
   }
+  // ストリーミング再生で実測 elDur (>15s) の終端付近まで到達しており、
+  // trackDur との差が軽微 (elDur >= trackDur * 0.85) な場合はメタデータ尺ズレであり途中切断ではない
+  if (isStreaming && elDur > 15 && cur >= elDur - 1.5 && (!trackDur || elDur >= trackDur * 0.85)) {
+    return { premature: false, currentTime: cur, expectedDuration: elDur, isTruncatedDriveCache: false };
+  }
   // 終端より 5秒以上 かつ 全体の 5%以上 手前で ended が発火した場合は途中切断と判定
   const margin = Math.max(5, expectedDur * 0.05);
   const premature = cur < expectedDur - margin;
@@ -6385,7 +6452,17 @@ function onEnded() {
           return;
         }
         // 1回目は同一要素で同期的に再シーク＋play()（バックグラウンド/ロック画面でも AudioSession を維持しやすい）
-        if (attempt === 0 && curEl && curEl.src && !isAudioElementPlayingSilentPrimer(curEl)) {
+        // ※ ただし curEl.ended === true かつ resumePos が curEl.duration 付近のときに
+        //    curEl.play() を呼ぶと HTML5 仕様により 0 秒へ巻き戻って同じ曲が2回連続で流れてしまうため、
+        //    要素側にまだ先がある場合のみ同一要素リトライを行う。
+        const curElDur = (curEl && typeof curEl.duration === "number" && isFinite(curEl.duration)) ? curEl.duration : 0;
+        const canRetrySameElement = Boolean(
+          curEl &&
+          curEl.src &&
+          !isAudioElementPlayingSilentPrimer(curEl) &&
+          (!curEl.ended || (curElDur > 0 && curElDur > resumePos + 1.5))
+        );
+        if (attempt === 0 && canRetrySameElement) {
           try {
             setupAudioSession();
             curEl.currentTime = resumePos;
