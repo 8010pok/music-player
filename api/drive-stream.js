@@ -269,7 +269,7 @@ export default async function handler(req) {
       }
       fetchTimer = setTimeout(() => {
         try { fetchController.abort(); } catch {}
-      }, 10000);
+      }, 7000);
 
       try {
         remoteRes = await fetch(currentUrl, {

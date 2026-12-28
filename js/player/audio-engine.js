@@ -1325,7 +1325,7 @@ if (!streamAudioEl && typeof document !== "undefined" && typeof document.createE
   try {
     streamAudioEl = document.createElement("audio");
     streamAudioEl.id = "stream-audio-el";
-    streamAudioEl.preload = "metadata";
+    streamAudioEl.preload = "auto";
     streamAudioEl.setAttribute("playsinline", "");
     if (document.body) {
       document.body.appendChild(streamAudioEl);
@@ -2328,10 +2328,19 @@ function startProgressFreezeMonitor() {
   }
 }
 
+let proxyHangNudgeTimer = null;
+
 function clearPlayingWatchdog() {
   if (state.playingWatchdogTimer) {
     clearTimeout(state.playingWatchdogTimer);
     state.playingWatchdogTimer = null;
+  }
+  if (proxyHangNudgeTimer) {
+    clearTimeout(proxyHangNudgeTimer);
+    proxyHangNudgeTimer = null;
+  }
+  if (activePlaybackSession && activePlaybackSession.proxyNudgeInProgress) {
+    activePlaybackSession.proxyNudgeInProgress = false;
   }
 }
 
@@ -2741,6 +2750,67 @@ function handlePlaybackFinalFailure(attemptId, track, error, extra = {}) {
  */
 function startPlayingWatchdog(attemptId, track, startTime, isDirectStream) {
   clearPlayingWatchdog();
+  const baseSession = activePlaybackSession;
+  if (baseSession?.sourceType === "drive_proxy_stream" && track?.id) {
+    proxyHangNudgeTimer = setTimeout(() => {
+      proxyHangNudgeTimer = null;
+      if (attemptId !== state.currentPlayAttemptId) return;
+      if (state.userPausedExplicitly || appState.get().playbackStatus === "playing") return;
+      if (baseSession.isStale || baseSession !== activePlaybackSession) return;
+      const curEl = getAudioElement();
+      if (!curEl || curEl !== streamAudioEl) return;
+      // 4.5秒経っても readyState===0 (1バイトも届いていない) 場合のみキャッシュバスタ付きで1回だけ再接続
+      if (curEl.readyState > 0) return;
+      const retryBaseUrl = getDriveProxyStreamUrl(track);
+      if (!retryBaseUrl) return;
+      const sep = retryBaseUrl.includes("?") ? "&" : "?";
+      const bustUrl = `${retryBaseUrl}${sep}_r=${Date.now()}`;
+      console.warn("[audio-engine] Drive中継が4.5秒間 readyState=0 のため再接続を試行します:", track.id);
+      recordSessionDiagEvent("proxy_hang_nudge_retry", track.id);
+      baseSession.proxyNudgeInProgress = true;
+      try {
+        curEl.preload = "auto";
+        curEl.src = bustUrl;
+        curEl.load();
+        if (startTime > 0) {
+          const onNudgeMeta = () => {
+            if (attemptId !== state.currentPlayAttemptId || state.userPausedExplicitly) return;
+            if (baseSession.isStale || baseSession !== activePlaybackSession) return;
+            try { curEl.currentTime = startTime; } catch {}
+          };
+          curEl.addEventListener("loadedmetadata", onNudgeMeta, { once: true });
+        }
+        const p = curEl.play();
+        if (p && typeof p.then === "function") {
+          p.then(() => {
+            baseSession.proxyNudgeInProgress = false;
+            if (attemptId !== state.currentPlayAttemptId || state.userPausedExplicitly) return;
+            if (baseSession.isStale || baseSession !== activePlaybackSession) return;
+            state.transitioning = false;
+            state.consecutiveSkips = 0;
+            armResumeWatchdog();
+          }).catch((nudgeErr) => {
+            baseSession.proxyNudgeInProgress = false;
+            if (nudgeErr?.name === "NotAllowedError" && attemptId === state.currentPlayAttemptId && !state.userPausedExplicitly) {
+              clearPlayingWatchdog();
+              state.transitioning = false;
+              baseSession.playbackStatus = "paused";
+              appState.set({ isPlaying: false, loadingTrackId: null, playbackStatus: "paused", currentTime: startTime || 0 });
+              if (navigator.mediaSession) {
+                try { navigator.mediaSession.playbackState = "paused"; } catch {}
+              }
+              ensureMediaSessionActions();
+            }
+          });
+        } else {
+          baseSession.proxyNudgeInProgress = false;
+        }
+      } catch {
+        baseSession.proxyNudgeInProgress = false;
+      }
+    }, 4500);
+    if (typeof proxyHangNudgeTimer?.unref === "function") proxyHangNudgeTimer.unref();
+  }
   state.playingWatchdogTimer = setTimeout(async () => {
     if (attemptId !== state.currentPlayAttemptId) return;
     if (state.userPausedExplicitly || appState.get().playbackStatus === "playing") return;
@@ -4183,6 +4253,7 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
 
   state.userPausedExplicitly = false;
 
+  if (!useStandby && isDirectStream) audioEl.preload = "auto";
   if (!useStandby) audioEl.src = url;
   audioEl.loop = false;
   try { if (audioEl.muted) audioEl.muted = false; } catch {}
@@ -4249,6 +4320,9 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
         schedulePreload();
       })
       .catch(async (e) => {
+        if (e?.name === "AbortError" && session?.proxyNudgeInProgress && !state.userPausedExplicitly) {
+          return;
+        }
         logPlaybackEvent("play_rejected", { targetEl: audioEl, track, attemptId: myAttemptId, error: e, playPromiseResult: `rejected: ${e?.name || e?.message || e}` });
         clearTransitioning();
         clearPlayingWatchdog();
@@ -4256,11 +4330,13 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
           return;
         }
         if (e?.name === "NotAllowedError" || e?.name === "AbortError") {
-          persistLiveDiagEvent("preloaded_play_rejected_constraint", `${e.name}:${track?.id || ""}`);
+          if (!(e?.name === "AbortError" && state.userPausedExplicitly)) {
+            persistLiveDiagEvent("preloaded_play_rejected_constraint", `${e.name}:${track?.id || ""}`);
+            markPendingExternalResume(session);
+          }
           if (session) {
             session.playbackStatus = "paused";
           }
-          markPendingExternalResume(session);
           appState.set({
             isPlaying: false,
             loadingTrackId: null,
@@ -5661,6 +5737,7 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
       }
       // 7. streamAudioEl をアクティブ化
       setActiveAudioElement(streamAudioEl);
+      streamAudioEl.preload = "auto";
       // 8. streamAudioEl を pause
       try { streamAudioEl.pause(); } catch {}
       // 9. 古い src がある場合のみ src 解除
@@ -5843,10 +5920,27 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
           }
           armResumeWatchdog();
         }).catch(async (err) => {
+          if (err?.name === "AbortError" && session?.proxyNudgeInProgress && !state.userPausedExplicitly) {
+            return;
+          }
           logPlaybackEvent("play_rejected", { targetEl: audioEl, track, attemptId: myAttemptId, error: err, playPromiseResult: `rejected: ${err?.name || err?.message || err}` });
           clearTransitioning();
           clearPlayingWatchdog();
           console.warn("[audio-engine] play 失敗", err);
+
+          if (err?.name === "AbortError" && state.userPausedExplicitly) {
+            if (session) session.playbackStatus = "paused";
+            appState.set({
+              isPlaying: false,
+              loadingTrackId: null,
+              playbackStatus: "paused",
+            });
+            if (navigator.mediaSession) {
+              try { navigator.mediaSession.playbackState = "paused"; } catch {}
+            }
+            ensureMediaSessionActions();
+            return;
+          }
 
           if (err?.name === "NotAllowedError") {
             persistLiveDiagEvent("play_rejected_not_allowed", track?.id || "");
