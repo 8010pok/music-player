@@ -66,6 +66,7 @@ import {
   detectAudioMimeFromMagic,
   getDriveStreamSessionStatus,
   isDriveStreamSessionReady,
+  getDriveProxyStreamUrl,
   getLastSilentRefreshFailure,
   getLastTokenResolution,
   getDriveSessionDiagnostics,
@@ -1920,6 +1921,7 @@ const state = {
   externalPlayInFlightAt: 0,         // executePlay 実行開始タイムスタンプ（デッドロック解除判定用）
   stallRecoveryTrackId: null,        // 再生中ストール/無音フリーズ復帰対象トラックID
   stallRecoveryCount: 0,             // 同一トラックのストール復帰試行回数
+  internalResumeRetryPause: false,   // armResumeWatchdog の内部 pause->play 再試行中フラグ
 };
 
 // スリープタイマー管理 (オフ / 15分 / 30分 / 60分 / 曲終了時)
@@ -4078,7 +4080,13 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
     teardownStandby();
     setActiveAudioElement(streamAudioEl);
     session.activeElement = streamAudioEl;
-    session.sourceType = "drive_stream";
+    const isProxyUrl = typeof url === "string" && url.startsWith("/api/drive-stream");
+    session.sourceType = isProxyUrl ? "drive_proxy_stream" : "drive_stream";
+    if (isProxyUrl) {
+      session.proxyEnabled = true;
+      session.proxySessionCreated = true;
+      session.proxyRequestStarted = true;
+    }
     session.appliedKeyShift = 0;
     applyKeyShift(0, streamAudioEl);
     appState.set({ currentKeyShift: 0 });
@@ -4305,6 +4313,25 @@ function advanceFromEnded() {
       prewarmCache.delete(track.id);
       noteTransition("ended", "preloaded", track);
       playPreloadedSync(next, track, prewarmed.objectUrl, { isDirectStream: prewarmed.isStream });
+      return;
+    }
+  }
+
+  // バックグラウンドで未キャッシュの Drive 曲を次曲へ切り替える際、
+  // await を挟むと iOS/iPadOS が AudioSession を停止・拒絶するため、
+  // 既にプロキシセッションが確立済みなら同期パスで /api/drive-stream を即座に開始する。
+  const pubEnded = getPublic() || {};
+  if (
+    pubEnded.driveProxyStreamEnabled &&
+    isDriveTrack(track) &&
+    isDriveStreamSessionReady() &&
+    typeof document !== "undefined" &&
+    document.hidden
+  ) {
+    const proxyUrl = getDriveProxyStreamUrl(track);
+    if (proxyUrl) {
+      noteTransition("ended", "preloaded", track);
+      playPreloadedSync(next, track, proxyUrl, { isDirectStream: true });
       return;
     }
   }
@@ -5734,6 +5761,7 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
           console.warn("[audio-engine] play 失敗", err);
 
           if (err?.name === "NotAllowedError") {
+            persistLiveDiagEvent("play_rejected_not_allowed", track?.id || "");
             if (session) session.playbackStatus = "paused";
             appState.set({
               isPlaying: false,
@@ -5780,6 +5808,7 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
             }
             if (myToken === state.transitionToken && !session.isStale) {
               if (lastRetryErr?.name === "NotAllowedError") {
+                persistLiveDiagEvent("play_retry_not_allowed", track?.id || "");
                 if (session) session.playbackStatus = "paused";
                 appState.set({
                   isPlaying: false,
@@ -5803,6 +5832,7 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
               }
               // AbortError が残った場合は MediaSession を "none" で殺さず paused で待機する
               if (lastRetryErr?.name === "AbortError") {
+                persistLiveDiagEvent("play_retry_abort_paused", track?.id || "");
                 if (session) session.playbackStatus = "paused";
                 appState.set({
                   isPlaying: false,
@@ -6046,9 +6076,9 @@ function onPause() {
   if (pendingDriveResume && appState.get().playbackStatus === "drive_reconnect_required") return;
   flushSessionPlayed();
 
-  // ★ 遷移中 (loadAndPlay 内の src 切替に伴う audioEl.pause() 呼出) は
-  //   外部に「pause された」と通知してはいけない。
-  if (state.transitioning) return;
+  // ★ 遷移中 (loadAndPlay 内の src 切替に伴う audioEl.pause() 呼出) や
+  //   armResumeWatchdog の内部 pause→play 再試行中は外部に「pause された」と通知してはいけない。
+  if (state.transitioning || state.internalResumeRetryPause) return;
 
   const pauseDetail = state.userPausedExplicitly ? "user" : "system_interruption";
   recordSessionDiagEvent("audio_paused_event", pauseDetail);
@@ -6488,6 +6518,7 @@ const RESUME_WATCHDOG_MAX_RETRY = 2;
  * ユーザの意思(停止したい)を覆して再生してしまうのを防ぐ。
  */
 function clearResumeWatchdog() {
+  state.internalResumeRetryPause = false;
   if (state.resumeWatchdogTimer) {
     clearTimeout(state.resumeWatchdogTimer);
     state.resumeWatchdogTimer = null;
@@ -6527,6 +6558,8 @@ function armResumeWatchdog(retryCount = 0) {
   const baseSession = activePlaybackSession;
   const baseTime = initialEl?.currentTime || 0;
   const baseTrackId = appState.get().currentTrack?.id || null;
+  const isFreshProxyStart = retryCount === 0 && baseTime < 0.2 && baseSession?.sourceType === "drive_proxy_stream";
+  const delayMs = isFreshProxyStart ? 2500 : RESUME_WATCHDOG_DELAY_MS;
   state.resumeWatchdogTimer = setTimeout(() => {
     state.resumeWatchdogTimer = null;
     // --- 身を引くべき状況(他のロジックの管轄・状況が変わった) ---
@@ -6542,6 +6575,8 @@ function armResumeWatchdog(retryCount = 0) {
     // --- 進行確認: 再生中かつ currentTime が進んでいれば正常 ---
     const progressed = now > baseTime + 0.1;
     if (!curEl.paused && progressed) return;
+    // バッファリング中 / 初回フレームデコード待機中の正常な要素を誤って pause() しない
+    if (!curEl.paused && (curEl.readyState < 3 || state.isWaitingOrStalled)) return;
     if (retryCount >= RESUME_WATCHDOG_MAX_RETRY) {
       console.warn("[audio-engine] 再開リトライ上限に到達。自動回復を断念しました(もう一度操作してください)");
       return;
@@ -6554,12 +6589,14 @@ function armResumeWatchdog(retryCount = 0) {
     // セッションアクティベータも resume を試みる(タイマ文脈のため await しない。
     // 拒否されても resumeSessionActivator 内部で warn 処理され再試行は続行する)
     resumeSessionActivator();
+    state.internalResumeRetryPause = true;
     if (!curEl.paused) {
       try { curEl.pause(); } catch {}
     }
     // pause 直後の play を iOS が無視することがあるため、わずかに間を置く
     state.resumeWatchdogInnerTimer = setTimeout(() => {
       state.resumeWatchdogInnerTimer = null;
+      state.internalResumeRetryPause = false;
       if (state.userPausedExplicitly || state.transitioning) return;
       if (baseSession && (baseSession.isStale || baseSession !== activePlaybackSession)) return;
       state.userPausedExplicitly = false;
@@ -6577,7 +6614,7 @@ function armResumeWatchdog(retryCount = 0) {
     if (typeof state.resumeWatchdogInnerTimer?.unref === "function") {
       state.resumeWatchdogInnerTimer.unref();
     }
-  }, RESUME_WATCHDOG_DELAY_MS);
+  }, delayMs);
   if (typeof state.resumeWatchdogTimer?.unref === "function") {
     state.resumeWatchdogTimer.unref();
   }
@@ -6826,6 +6863,7 @@ export async function restoreSessionState() {
 function setupTerminationCleanup() {
   window.addEventListener("beforeunload", () => {
     saveSessionState();
+    persistLiveDiagEvent("beforeunload");
   });
 }
 

@@ -603,5 +603,15 @@ test("6-4. app.js & audio-engine.js: SW リロードの読み込み中/再接続
   mockMainEl.src = "";
 });
 
+test("6-5. audio-engine.js: armResumeWatchdog 誤停止防止とバックグラウンド次曲同期プロキシ遷移が機能すること", () => {
+  const aeCode = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf-8");
+  ok(aeCode.includes("internalResumeRetryPause"), "armResumeWatchdog must guard its internal pause->play retry");
+  ok(aeCode.includes("curEl.readyState < 3 || state.isWaitingOrStalled"), "armResumeWatchdog must not pause buffering audio");
+  ok(aeCode.includes("isFreshProxyStart"), "armResumeWatchdog must allow extra initial decode grace for fresh drive_proxy_stream");
+  ok(aeCode.includes('url.startsWith("/api/drive-stream")'), "playPreloadedSync must classify /api/drive-stream as drive_proxy_stream");
+  ok(aeCode.includes("getDriveProxyStreamUrl(track)"), "advanceFromEnded must synchronously hand off to drive proxy stream when hidden");
+  ok(aeCode.includes('persistLiveDiagEvent("beforeunload")'), "beforeunload must persist live diagnostic snapshot");
+});
+
 console.log(`\niPad Playback & Skip Guard テスト: ${passed} 件 PASSED ✓`);
 process.exit(0);
