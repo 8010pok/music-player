@@ -596,7 +596,7 @@ await test("importDriveFilesToLibrary: 新規追加、既存更新、非対応�
     { id: "new_id", name: "Brand New.mp3", mimeType: "audio/mpeg", size: "3000000" },
     { id: "existing_id", name: "Existing.mp3", mimeType: "audio/mpeg", size: "2000000" }, // 実体変更なし
     { id: "revived_id", name: "Revived.mp3", mimeType: "audio/mpeg", size: "4000000" },
-    { id: "unsupported_id", name: "video.mp4", mimeType: "video/mp4", size: "15000000" },
+    { id: "unsupported_id", name: "video.mov", mimeType: "video/quicktime", size: "15000000" },
     { id: "wma_id", name: "song.wma", mimeType: "audio/x-ms-wma", size: "5000000" },
   ];
 
@@ -607,7 +607,7 @@ await test("importDriveFilesToLibrary: 新規追加、既存更新、非対応�
   // selected = attempted + unsupported
   // restored は added または updated の内数
   strictEqual(res.selected, 5, "selected = 5");
-  strictEqual(res.unsupported, 2, "unsupported = 2 (mp4 video, wma)");
+  strictEqual(res.unsupported, 2, "unsupported = 2 (mov video, wma)");
   strictEqual(res.added, 2, "added = 2 (new_id, revived_id)");
   strictEqual(res.updated, 1, "updated = 1 (existing_id)");
   strictEqual(res.failed, 0, "failed = 0 (no unexpected exceptions)");

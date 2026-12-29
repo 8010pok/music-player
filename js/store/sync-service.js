@@ -29,6 +29,7 @@ import {
   findDriveFileByName,
   fetchDriveTextFile,
   getOrCreateDriveFolder,
+  isDriveImportBusy,
 } from "../gdrive/drive-service.js";
 import { findDuplicateInList } from "./dedup-service.js";
 import {
@@ -901,6 +902,12 @@ export function scheduleDebouncedAutoUpload(delayMs = DEBOUNCE_DELAY_MS) {
   }
   _debounceTimer = setTimeout(() => {
     _debounceTimer = null;
+    // Drive 取り込み中は自動同期を延期する（全件JSON生成と取り込みが重なると
+    // iOS でメモリ kill されうるため。取り込み完了後に改めて実行される）
+    if (isDriveImportBusy()) {
+      scheduleDebouncedAutoUpload();
+      return;
+    }
     // オフラインの場合はエラーを出さず、オンライン復帰時に実行する
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       return;
