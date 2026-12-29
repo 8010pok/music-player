@@ -8,7 +8,7 @@
  */
 
 import { getPublic, setPublic, getSecret, setSecret } from "../store/settings.js";
-import { putTrack, getTrack, getAllTracks, getAllTracksCached, getBlob, hasCachedBlob, updateTrack, deleteCachedBlob } from "../store/library-db.js";
+import { putTrack, getTrack, getAllTracks, getAllTracksCached, getBlob, hasCachedBlob, updateTrack, deleteCachedBlob, isSyncRunning } from "../store/library-db.js";
 import { extractMetadata, readDurationViaAudio } from "../metadata/index.js";
 import { formatFromName, mimeFromName } from "../metadata/util.js";
 import { openModal, toast, escapeHtml, escapeAttr } from "../ui/components.js";
@@ -2870,6 +2870,12 @@ export function queueDriveImportOperation(fn) {
   _importBusyCount++;
   const run = _importChain.then(async () => {
     try {
+      // 端末間同期が先に始まっていたら、終わるまで取り込みを開始しない
+      const waitStart = Date.now();
+      while (isSyncRunning() && Date.now() - waitStart < 90000) {
+        writeImportDiag("waiting_sync");
+        await new Promise((r) => setTimeout(r, 400));
+      }
       return await fn();
     } finally {
       _importBusyCount--;
@@ -4317,6 +4323,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
   const loadFolder = async (folderId, isAppend = false, { forceOrderByOff = false } = {}) => {
     if (driveListLoading) return;
     driveListLoading = true;
+    if (!isDriveImportBusy()) writeImportDiag("drive_navigate", { append: !!isAppend });
     if (!isAppend) {
       fileListEl.innerHTML = `<div style="padding: 30px; text-align: center; color: var(--fg-muted); font-size: 12px;">読み込み中…</div>`;
       if (summaryBarEl) summaryBarEl.textContent = "";
@@ -4352,6 +4359,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       if (isAppend && err.code === "PAGE_TOKEN_INVALID") {
         // pageToken 無効: orderBy なしで一覧を最初から取り直す
         driveListLoading = false;
+        const _d = readImportDiag(); if (_d && (_d.stage === "drive_navigate" || _d.stage === "drive_search")) clearImportDiag();
         toast("一覧を最初から読み直します", "info");
         await loadFolder(folderId, false, { forceOrderByOff: true });
         return;
@@ -4363,6 +4371,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       }
     } finally {
       driveListLoading = false;
+      const _d = readImportDiag(); if (_d && (_d.stage === "drive_navigate" || _d.stage === "drive_search")) clearImportDiag();
     }
   };
 
@@ -4370,6 +4379,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
   const searchDrive = async (q, isAppend = false, { forceOrderByOff = false } = {}) => {
     if (driveListLoading) return;
     driveListLoading = true;
+    if (!isDriveImportBusy()) writeImportDiag("drive_search", { append: !!isAppend });
     if (!isAppend) {
       fileListEl.innerHTML = `<div style="padding: 30px; text-align: center; color: var(--fg-muted); font-size: 12px;">検索中…</div>`;
       if (summaryBarEl) summaryBarEl.textContent = "";
@@ -4402,6 +4412,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
     } catch (err) {
       if (isAppend && err.code === "PAGE_TOKEN_INVALID") {
         driveListLoading = false;
+        const _d = readImportDiag(); if (_d && (_d.stage === "drive_navigate" || _d.stage === "drive_search")) clearImportDiag();
         toast("一覧を最初から読み直します", "info");
         await searchDrive(q, false, { forceOrderByOff: true });
         return;
@@ -4413,6 +4424,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       }
     } finally {
       driveListLoading = false;
+      const _d = readImportDiag(); if (_d && (_d.stage === "drive_navigate" || _d.stage === "drive_search")) clearImportDiag();
     }
   };
 

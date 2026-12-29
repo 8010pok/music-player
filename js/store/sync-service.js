@@ -20,6 +20,7 @@ import {
   deleteTrack,
   deletePlaylist,
   setSyncScope,
+  setSyncRunning,
   onLibraryMutated,
 } from "./library-db.js";
 import { getPublic, setPublic } from "./settings.js";
@@ -30,6 +31,9 @@ import {
   fetchDriveTextFile,
   getOrCreateDriveFolder,
   isDriveImportBusy,
+  writeImportDiag,
+  readImportDiag,
+  clearImportDiag,
 } from "../gdrive/drive-service.js";
 import { findDuplicateInList } from "./dedup-service.js";
 import {
@@ -932,7 +936,17 @@ export function scheduleDebouncedAutoUpload(delayMs = DEBOUNCE_DELAY_MS) {
 export function syncLibraryWithDrive({ force = false, silent = false } = {}) {
   // 既に同期処理が進行中の場合は、末尾の Promise に直列連結して排他制御する
   const prev = _activeSyncPromise || Promise.resolve();
-  const next = prev.catch(() => {}).then(() => executeSync({ force, silent }));
+  const next = prev.catch(() => {}).then(async () => {
+    setSyncRunning(true);
+    writeImportDiag("sync_start", { force: !!force, silent: !!silent });
+    try {
+      return await executeSync({ force, silent });
+    } finally {
+      setSyncRunning(false);
+      const diag = readImportDiag();
+      if (diag && diag.stage === "sync_start") clearImportDiag();
+    }
+  });
   const tracked = next.finally(() => {
     if (_activeSyncPromise === tracked) {
       _activeSyncPromise = null;
