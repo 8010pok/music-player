@@ -2406,6 +2406,13 @@ export async function fetchDriveAudioHeader(fileId, maxBytes = 1572864, fullFile
 
     if (!res.ok && res.status !== 206) return null;
 
+    writeImportDiag("header_response", {
+      status: res.status,
+      contentLength: res.headers.get("Content-Length") || "",
+      contentType: res.headers.get("Content-Type") || "",
+      hasBody: !!res.body,
+    });
+
     // Content-Range: bytes 0-1572863/12345678 からファイル全体サイズを抽出
     let detectedTotalSize = Number(fullFileSize) || 0;
     try {
@@ -2431,9 +2438,17 @@ export async function fetchDriveAudioHeader(fileId, maxBytes = 1572864, fullFile
         loaded += value.length;
       }
       try { await reader.cancel(); } catch {}
+      writeImportDiag("header_read_done", { loaded });
       const contentType = res.headers.get("Content-Type") || "audio/flac";
       outBlob = new Blob(chunks, { type: contentType });
     } else {
+      // ストリーム読み取りが使えない環境で全体を読み込むと、巨大ファイルで
+      // メモリ kill されうる。Content-Length が上限を大きく超える場合は取得を諦める。
+      const cl = parseInt(res.headers.get("Content-Length") || "0", 10) || 0;
+      if (cl > maxBytes * 2) {
+        writeImportDiag("header_skip_no_stream", { contentLength: cl });
+        return null;
+      }
       outBlob = await res.blob();
     }
 
@@ -3037,6 +3052,11 @@ async function importDriveFilesToLibraryInner(driveFiles, { cacheBlobs = false, 
           if (headerBlob && headerBlob.size > 0) {
             writeImportDiag("metadata", { name: file.name, blobSize: headerBlob.size });
             extractedMeta = await extractMetadata(headerBlob, file.name);
+            writeImportDiag("metadata_done", {
+              name: file.name,
+              hasArtwork: !!(extractedMeta && extractedMeta.artworkBlob),
+              artworkSize: (extractedMeta && extractedMeta.artworkBlob && extractedMeta.artworkBlob.size) || 0,
+            });
           }
         } catch (e) {
           console.warn("[drive-service] 先頭ヘッダメタデータ抽出失敗、推測へフォールバック:", file.name, e);
