@@ -982,63 +982,107 @@ export async function switchDriveAccount(clientId) {
 }
 
 /**
- * Google Drive 上のアイテム（フォルダおよび音源ファイル）を検索・一覧取得
- * @param {{ folderId?: string, query?: string, pageToken?: string, pageSize?: number }} [opts]
- * @returns {Promise<{ files: Array<object>, nextPageToken: string|null }>}
+ * Drive 一覧取得の試行計画を組み立てる（純粋関数・テスト対象）。
+ *
+ * ★ pageToken は発行時のクエリ条件（q / orderBy）に紐づく。条件を変えて
+ *   同じ pageToken を使うと Drive API は必ず 400 Invalid Value を返すため、
+ *   続き取得（pageToken あり）では条件を一切変えず1回だけ試行する。
+ *   400 の場合は呼び出し側が一覧を最初から取り直す（PAGE_TOKEN_INVALID）。
+ * ★ 初回取得（pageToken なし）では 400 のたびに条件を段階的に緩める:
+ *   orderBy あり → orderBy なし →（検索のみ）trashed 条件なし →
+ *   （検索のみ）fullText contains（ソート不可のため orderBy なし固定）。
+ *
+ * @param {{ folderId?: string, query?: string, pageToken?: string|null,
+ *           orderByMode?: "auto"|"on"|"off" }} [opts]
+ * @returns {Array<{ q: string, withOrderBy: boolean }>}
  */
-export async function listDriveItems({ folderId = "root", query = "", pageToken = null, pageSize = 100 } = {}) {
+export function buildDriveListAttempts({ folderId = "root", query = "", pageToken = null, orderByMode = "auto" } = {}) {
+  const trimmed = String(query || "").trim();
+  const clean = trimmed ? escapeDriveQueryLiteral(trimmed) : "";
+  // Google Drive API v3 は多数の name contains OR 条件を併用すると 400 Invalid Value を返すため、
+  // 検索時はシンプルなクエリで取得し、フォルダ・対応音源の厳密判定はクライアント側で行う。
+  const baseQ = trimmed
+    ? `trashed = false and name contains '${clean}'`
+    : `trashed = false and '${assertValidDriveFolderId(folderId)}' in parents`;
+
+  if (pageToken) {
+    // 続き取得: 発行時と同一条件で1回のみ（auto は従来通り orderBy あり）
+    return [{ q: baseQ, withOrderBy: orderByMode !== "off" }];
+  }
+  if (orderByMode === "off") {
+    const attempts = [{ q: baseQ, withOrderBy: false }];
+    if (trimmed) {
+      attempts.push({ q: `name contains '${clean}'`, withOrderBy: false });
+      attempts.push({ q: `trashed = false and fullText contains '${clean}'`, withOrderBy: false });
+    }
+    return attempts;
+  }
+  const attempts = [
+    { q: baseQ, withOrderBy: true },
+    { q: baseQ, withOrderBy: false },
+  ];
+  if (trimmed) {
+    attempts.push({ q: `name contains '${clean}'`, withOrderBy: false });
+    attempts.push({ q: `trashed = false and fullText contains '${clean}'`, withOrderBy: false });
+  }
+  return attempts;
+}
+
+/**
+ * Google Drive 上のアイテム（フォルダおよび音源ファイル）を検索・一覧取得
+ * @param {{ folderId?: string, query?: string, pageToken?: string, pageSize?: number,
+ *           orderByMode?: "auto"|"on"|"off" }} [opts]
+ * @returns {Promise<{ files: Array<object>, nextPageToken: string|null, usedOrderBy: boolean }>}
+ */
+export async function listDriveItems({ folderId = "root", query = "", pageToken = null, pageSize = 100, orderByMode = "auto" } = {}) {
   let token = await getDriveToken();
   if (!token) throw new Error("Google Drive に接続されていません");
 
-  let q = "trashed = false";
-  if (query.trim()) {
-    const clean = escapeDriveQueryLiteral(query.trim());
-    // Google Drive API v3 は多数の name contains OR 条件を併用すると 400 Invalid Value を返すため、
-    // 検索時はシンプルなクエリで取得し、フォルダ・対応音源の厳密判定はクライアント側で行う。
-    q += ` and name contains '${clean}'`;
-  } else {
-    const safeFolderId = assertValidDriveFolderId(folderId);
-    q += ` and '${safeFolderId}' in parents`;
-  }
-
-  const buildListUrl = (withOrderBy) => {
+  const attempts = buildDriveListAttempts({ folderId, query, pageToken, orderByMode });
+  const buildListUrl = ({ q, withOrderBy }) => {
     let u = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=${pageSize}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)`;
     if (withOrderBy) u += `&orderBy=folder,name`;
     if (pageToken) u += `&pageToken=${encodeURIComponent(pageToken)}`;
     return u;
   };
 
-  let usedOrderBy = true;
-  let url = buildListUrl(true);
-
-  let res = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-
-  if (res.status === 401) {
-    // 1回だけサイレントリフレッシュを試行（即座に disconnectDrive でメール等を消さない）
-    const refreshed = await getDriveToken({ forceRefresh: true }).catch(() => null);
-    if (refreshed) {
-      token = refreshed;
-      res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-    }
-  }
-
-  // Drive API が orderBy 併用等で 400 Invalid Value を返した場合は orderBy を外して1回再試行
-  if (res.status === 400) {
-    usedOrderBy = false;
-    url = buildListUrl(false);
+  let res = null;
+  let usedOrderBy = attempts[0].withOrderBy;
+  let refreshedOnce = false;
+  for (let i = 0; i < attempts.length; i++) {
+    const url = buildListUrl(attempts[i]);
+    usedOrderBy = attempts[i].withOrderBy;
     res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
     });
+
+    if (res.status === 401 && !refreshedOnce) {
+      // 1回だけサイレントリフレッシュを試行（即座に disconnectDrive でメール等を消さない）
+      refreshedOnce = true;
+      const refreshed = await getDriveToken({ forceRefresh: true }).catch(() => null);
+      if (refreshed) {
+        token = refreshed;
+        res = await fetch(url, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+    }
+
+    // 400 の場合のみ次の緩和条件で再試行（pageToken ありは計画が1件のみ）
+    if (res.status !== 400 || i === attempts.length - 1) break;
   }
 
   if (!res.ok) {
     if (res.status === 401) {
       await clearExpiredDriveToken();
       throw new Error("認証の有効期限が切れました。再度接続してください。");
+    }
+    if (res.status === 400 && pageToken) {
+      // pageToken が無効（期限切れ/条件不一致）。条件を変えた再試行は必ず失敗するため、
+      // 呼び出し側に一覧の取り直しを促す専用エラーにする。
+      const err = new Error("続きの取得に失敗しました。一覧を最初から読み直します。");
+      err.code = "PAGE_TOKEN_INVALID";
+      throw err;
     }
     const errMsg = await parseGoogleApiError(res, "Google Drive API エラー");
     throw new Error(errMsg);
@@ -1061,6 +1105,7 @@ export async function listDriveItems({ folderId = "root", query = "", pageToken 
   return {
     files: filteredFiles,
     nextPageToken: data.nextPageToken || null,
+    usedOrderBy,
   };
 }
 
@@ -1229,8 +1274,15 @@ export async function fetchFolderAudioFilesRecursive(
 
     let pageToken = null;
     let folderFailed = false;
+    // pageToken は発行時のクエリ条件に紐づくため、フォルダ内では orderBy 条件を固定する。
+    // 続きページで 400 になったら条件を変えて再試行せず、orderBy なしで
+    // フォルダのページングを最初からやり直す（重複は dedupe 済み・1フォルダ1回まで）。
+    let recOrderBy = true;
+    let folderRestarted = false;
+    let restartPending = false;
 
     do {
+      restartPending = false;
       if (signal?.aborted) {
         aborted = true;
         break;
@@ -1244,12 +1296,13 @@ export async function fetchFolderAudioFilesRecursive(
         if (pageToken) u += `&pageToken=${encodeURIComponent(pageToken)}`;
         return u;
       };
-      let url = buildRecUrl(true);
+      let url = buildRecUrl(recOrderBy);
 
       let res = null;
       let attempt = 0;
       const maxRetries = 3;
       let lastAttemptError = null;
+      let restartFolder = false;
 
       while (attempt < maxRetries) {
         if (signal?.aborted) {
@@ -1279,11 +1332,24 @@ export async function fetchFolderAudioFilesRecursive(
           }
 
           if (res.status === 400) {
-            url = buildRecUrl(false);
-            res = await fetch(url, {
-              headers: { Authorization: `Bearer ${token}` },
-              signal: signal || undefined,
-            });
+            if (pageToken && !folderRestarted) {
+              // 続きページの 400: 条件を変えた再試行は pageToken 不一致で必ず失敗する。
+              // orderBy なしでフォルダのページングを最初からやり直す。
+              folderRestarted = true;
+              recOrderBy = false;
+              pageToken = null;
+              restartFolder = true;
+              restartPending = true;
+              break;
+            }
+            if (recOrderBy) {
+              recOrderBy = false;
+              url = buildRecUrl(false);
+              res = await fetch(url, {
+                headers: { Authorization: `Bearer ${token}` },
+                signal: signal || undefined,
+              });
+            }
           }
 
           if (res.ok) {
@@ -1364,6 +1430,7 @@ export async function fetchFolderAudioFilesRecursive(
       }
 
       if (aborted) break;
+      if (restartFolder) continue; // orderBy なしでフォルダのページングを再開
 
       if (!res || !res.ok) {
         const safeErr = sanitizeDriveSafeError(lastAttemptError || new Error(`ページ取得失敗`), {
@@ -1464,7 +1531,7 @@ export async function fetchFolderAudioFilesRecursive(
       }
 
       pageToken = data.nextPageToken;
-    } while (pageToken && !folderFailed && !aborted && !authRequired);
+    } while ((pageToken || restartPending) && !folderFailed && !aborted && !authRequired);
 
     if (authRequired) {
       warnings.push("認証の有効期限が切れ、再認証が必要です");
@@ -1491,11 +1558,12 @@ export async function fetchFolderAudioFilesRecursive(
  * @param {{ query?: string, pageToken?: string, pageSize?: number }} [opts]
  * @returns {Promise<{ files: Array<object>, nextPageToken: string|null }>}
  */
-export async function listDriveAudioFiles({ query = "", pageToken = null, pageSize = 100 } = {}) {
-  const res = await listDriveItems({ query, pageToken, pageSize });
+export async function listDriveAudioFiles({ query = "", pageToken = null, pageSize = 100, orderByMode = "auto" } = {}) {
+  const res = await listDriveItems({ query, pageToken, pageSize, orderByMode });
   return {
     files: res.files.filter((f) => isSupportedDriveAudioFile(f)),
     nextPageToken: res.nextPageToken,
+    usedOrderBy: res.usedOrderBy,
   };
 }
 
@@ -3401,6 +3469,10 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
   let displayedItems = [];
   let selectedFileIds = new Set();
   let currentNextPageToken = null;
+  // 一覧の orderBy 条件（pageToken は発行時条件に紐づくため続き取得で固定する）
+  let currentOrderByMode = "auto";
+  // 一覧取得の多重実行防止（連打で同じ pageToken を二重使用しない）
+  let driveListLoading = false;
   let onlyUnadded = false;
   let driveSortMode = "name-asc";
   let existingTrackIds = new Set();
@@ -4008,24 +4080,47 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
     updateCount();
   };
 
-  // 一覧内イベント結線
+  // 一覧内イベント結線: 行ごとにリスナーを張らず fileListEl への委譲で1回だけ結線する。
+  // （続き読み込みで数千行になっても描画のたびの再結線コストが増えない）
+  let listEventsBound = false;
   const bindListEvents = () => {
-    // 上の階層へ
-    fileListEl.querySelector(".drive-go-up")?.addEventListener("click", () => {
-      if (breadcrumbs.length > 1) {
-        breadcrumbs.pop();
-        const parent = breadcrumbs[breadcrumbs.length - 1];
-        currentFolderId = parent.id;
-        currentFolderName = parent.name;
-        saveLastBreadcrumbs();
-        loadFolder(currentFolderId, false);
-      }
-    });
+    if (listEventsBound) return;
+    listEventsBound = true;
 
-    // フォルダクリック (展開)
-    fileListEl.querySelectorAll(".drive-folder-click").forEach((el) => {
-      el.addEventListener("click", () => {
-        const row = el.closest(".drive-folder-row");
+    fileListEl.addEventListener("click", (e) => {
+      // フォルダ横「⚡ 一括追加」
+      const quickBtn = e.target.closest(".btn-add-folder-quick");
+      if (quickBtn) {
+        e.stopPropagation();
+        handleImportFolder(quickBtn.dataset.folderId, quickBtn.dataset.folderName);
+        return;
+      }
+      // さらに読み込む
+      if (e.target.closest("#btn-drive-load-more")) {
+        if (currentSearch) {
+          searchDrive(currentSearch, true);
+        } else {
+          loadFolder(currentFolderId, true);
+        }
+        return;
+      }
+      // 上の階層へ
+      if (e.target.closest(".drive-go-up")) {
+        if (breadcrumbs.length > 1) {
+          breadcrumbs.pop();
+          const parent = breadcrumbs[breadcrumbs.length - 1];
+          currentFolderId = parent.id;
+          currentFolderName = parent.name;
+          saveLastBreadcrumbs();
+          loadFolder(currentFolderId, false);
+        }
+        return;
+      }
+      // フォルダクリック (展開)
+      const folderClick = e.target.closest(".drive-folder-click");
+      if (folderClick) {
+        const row = folderClick.closest(".drive-folder-row");
+        if (!row) return;
         const folderId = row.dataset.folderId;
         const folderName = row.dataset.folderName;
         breadcrumbs.push({ id: folderId, name: folderName });
@@ -4033,58 +4128,60 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         currentFolderName = folderName;
         saveLastBreadcrumbs();
         loadFolder(folderId, false);
-      });
-    });
-
-    // フォルダ横「⚡ 一括追加」
-    fileListEl.querySelectorAll(".btn-add-folder-quick").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const folderId = btn.dataset.folderId;
-        const folderName = btn.dataset.folderName;
-        handleImportFolder(folderId, folderName);
-      });
+      }
     });
 
     // 曲チェックボックス
-    fileListEl.querySelectorAll(".drive-file-chk").forEach((chk) => {
-      chk.addEventListener("change", () => {
-        const fileId = chk.dataset.fileId;
-        const row = chk.closest(".drive-file-row");
-        if (chk.checked) {
-          selectedFileIds.add(fileId);
-        } else {
-          selectedFileIds.delete(fileId);
-        }
-        if (row) row.classList.toggle("is-selected", chk.checked);
-        updateCount();
-      });
-    });
-
-    // さらに読み込む
-    fileListEl.querySelector("#btn-drive-load-more")?.addEventListener("click", () => {
-      if (currentSearch) {
-        searchDrive(currentSearch, true);
+    fileListEl.addEventListener("change", (e) => {
+      const chk = e.target.closest(".drive-file-chk");
+      if (!chk) return;
+      const fileId = chk.dataset.fileId;
+      const row = chk.closest(".drive-file-row");
+      if (chk.checked) {
+        selectedFileIds.add(fileId);
       } else {
-        loadFolder(currentFolderId, true);
+        selectedFileIds.delete(fileId);
       }
+      if (row) row.classList.toggle("is-selected", chk.checked);
+      updateCount();
     });
   };
 
   // フォルダ読み込み
-  const loadFolder = async (folderId, isAppend = false) => {
+  // 続き取得の失敗時は表示済み一覧を消さず、末尾にエラーと再試行を出す
+  const renderAppendError = (err, onRetry) => {
+    fileListEl.querySelector(".drive-append-error")?.remove();
+    const div = document.createElement("div");
+    div.className = "drive-append-error";
+    div.style.cssText = "padding: 14px; text-align: left; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; line-height: 1.6; margin-top: 10px;";
+    div.innerHTML = `
+      <div style="color: var(--danger, #ff453a); font-weight: bold; margin-bottom: 8px; font-size: 13px;">⚠️ 続きの取得に失敗しました</div>
+      <div style="white-space: pre-wrap; color: var(--fg); margin-bottom: 12px;">${escapeHtml(err.message)}</div>
+      <button type="button" class="btn primary drive-append-retry" style="width: 100%; font-size: 12px; padding: 8px;">🔄 もう一度読み込む (再試行)</button>
+    `;
+    div.querySelector(".drive-append-retry")?.addEventListener("click", onRetry);
+    fileListEl.appendChild(div);
+  };
+
+  const loadFolder = async (folderId, isAppend = false, { forceOrderByOff = false } = {}) => {
+    if (driveListLoading) return;
+    driveListLoading = true;
     if (!isAppend) {
       fileListEl.innerHTML = `<div style="padding: 30px; text-align: center; color: var(--fg-muted); font-size: 12px;">読み込み中…</div>`;
+      if (summaryBarEl) summaryBarEl.textContent = "";
       selectedFileIds.clear();
       currentNextPageToken = null;
+      currentOrderByMode = forceOrderByOff ? "off" : "auto";
     }
     try {
       const res = await listDriveItems({
         folderId,
         query: "",
         pageToken: isAppend ? currentNextPageToken : null,
+        orderByMode: currentOrderByMode,
       });
       currentNextPageToken = res.nextPageToken;
+      currentOrderByMode = res.usedOrderBy ? "on" : "off";
 
       // 新規読み込み時、未追加の音源を自動チェック
       if (!isAppend) {
@@ -4100,23 +4197,42 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
 
       renderItems(res.files, isAppend);
     } catch (err) {
-      renderError(err, () => loadFolder(folderId, isAppend));
+      if (isAppend && err.code === "PAGE_TOKEN_INVALID") {
+        // pageToken 無効: orderBy なしで一覧を最初から取り直す
+        driveListLoading = false;
+        toast("一覧を最初から読み直します", "info");
+        await loadFolder(folderId, false, { forceOrderByOff: true });
+        return;
+      }
+      if (isAppend) {
+        renderAppendError(err, () => loadFolder(folderId, true));
+      } else {
+        renderError(err, () => loadFolder(folderId, false));
+      }
+    } finally {
+      driveListLoading = false;
     }
   };
 
   // 全体検索
-  const searchDrive = async (q, isAppend = false) => {
+  const searchDrive = async (q, isAppend = false, { forceOrderByOff = false } = {}) => {
+    if (driveListLoading) return;
+    driveListLoading = true;
     if (!isAppend) {
       fileListEl.innerHTML = `<div style="padding: 30px; text-align: center; color: var(--fg-muted); font-size: 12px;">検索中…</div>`;
+      if (summaryBarEl) summaryBarEl.textContent = "";
       selectedFileIds.clear();
       currentNextPageToken = null;
+      currentOrderByMode = forceOrderByOff ? "off" : "auto";
     }
     try {
       const res = await listDriveItems({
         query: q,
         pageToken: isAppend ? currentNextPageToken : null,
+        orderByMode: currentOrderByMode,
       });
       currentNextPageToken = res.nextPageToken;
+      currentOrderByMode = res.usedOrderBy ? "on" : "off";
 
       if (!isAppend) {
         for (const item of res.files) {
@@ -4131,7 +4247,19 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
 
       renderItems(res.files, isAppend);
     } catch (err) {
-      renderError(err, () => searchDrive(q, isAppend));
+      if (isAppend && err.code === "PAGE_TOKEN_INVALID") {
+        driveListLoading = false;
+        toast("一覧を最初から読み直します", "info");
+        await searchDrive(q, false, { forceOrderByOff: true });
+        return;
+      }
+      if (isAppend) {
+        renderAppendError(err, () => searchDrive(q, true));
+      } else {
+        renderError(err, () => searchDrive(q, false));
+      }
+    } finally {
+      driveListLoading = false;
     }
   };
 

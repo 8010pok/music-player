@@ -9,6 +9,11 @@
  */
 
 import { strictEqual, ok, deepStrictEqual } from "node:assert";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import {
   isDriveTrackId,
   driveFileIdFromTrackId,
@@ -17,6 +22,7 @@ import {
   inferMetadataFromFileName,
   isInvalidDriveAlbum,
   getDriveStreamUrl,
+  buildDriveListAttempts,
 } from "../js/gdrive/drive-service.js";
 import { isSuspectPartialHeaderDuration } from "../js/store/library-db.js";
 import { parseMp3 } from "../js/metadata/parse-mp3.js";
@@ -339,6 +345,72 @@ await asyncTest("promptDriveReconnectModal: Google Drive 未接続時に中間�
   // DOM がない環境では Promise<null> を安全に即時返却
   const res = await promptDriveReconnectModal({ track: { title: "テスト曲" } });
   strictEqual(res, null);
+});
+
+console.log("=== Drive 一覧取得の試行計画 (400 対策) ===");
+
+test("buildDriveListAttempts: 続き取得 (pageToken あり) は条件を変えず1回だけ", () => {
+  const a = buildDriveListAttempts({ query: "元sd", pageToken: "tok123", orderByMode: "on" });
+  strictEqual(a.length, 1);
+  strictEqual(a[0].withOrderBy, true);
+  strictEqual(a[0].q, "trashed = false and name contains '元sd'");
+  const b = buildDriveListAttempts({ query: "元sd", pageToken: "tok123", orderByMode: "off" });
+  strictEqual(b.length, 1);
+  strictEqual(b[0].withOrderBy, false);
+  const c = buildDriveListAttempts({ folderId: "abcDEF123_-xyz", pageToken: "tok123", orderByMode: "off" });
+  strictEqual(c.length, 1);
+  strictEqual(c[0].withOrderBy, false);
+  strictEqual(c[0].q, "trashed = false and 'abcDEF123_-xyz' in parents");
+});
+
+test("buildDriveListAttempts: 検索の初回取得は段階的に条件を緩める", () => {
+  const a = buildDriveListAttempts({ query: "元sd" });
+  strictEqual(a.length, 4);
+  deepStrictEqual(a.map((x) => x.withOrderBy), [true, false, false, false]);
+  strictEqual(a[0].q, "trashed = false and name contains '元sd'");
+  strictEqual(a[2].q, "name contains '元sd'");
+  strictEqual(a[3].q, "trashed = false and fullText contains '元sd'");
+});
+
+test("buildDriveListAttempts: フォルダの初回取得は orderBy あり→なしの2段階", () => {
+  const a = buildDriveListAttempts({ folderId: "root" });
+  strictEqual(a.length, 2);
+  deepStrictEqual(a.map((x) => x.withOrderBy), [true, false]);
+  strictEqual(a[0].q, "trashed = false and 'root' in parents");
+  const off = buildDriveListAttempts({ folderId: "root", orderByMode: "off" });
+  strictEqual(off.length, 1);
+  strictEqual(off[0].withOrderBy, false);
+});
+
+test("buildDriveListAttempts: 検索語のシングルクォートをエスケープする", () => {
+  const a = buildDriveListAttempts({ query: "it's" });
+  ok(a[0].q.includes("name contains 'it\\'s'"));
+});
+
+test("drive-service.js: 続き取得400は PAGE_TOKEN_INVALID で一覧を取り直す", () => {
+  const code = fs.readFileSync(path.join(__dirname, "../js/gdrive/drive-service.js"), "utf8");
+  ok(code.includes('err.code = "PAGE_TOKEN_INVALID"'), "専用エラーコードを付けること");
+  ok(code.includes('err.code === "PAGE_TOKEN_INVALID"'), "UI側で取り直しに分岐すること");
+  ok(code.includes("forceOrderByOff: true"), "orderBy なしで取り直すこと");
+  ok(code.includes("renderAppendError"), "続き取得失敗で一覧を消さないこと");
+  ok(code.includes("if (driveListLoading) return;"), "一覧取得の多重実行を防ぐこと");
+});
+
+test("drive-service.js: 再帰探索も pageToken 条件を変えずフォルダを再開する", () => {
+  const code = fs.readFileSync(path.join(__dirname, "../js/gdrive/drive-service.js"), "utf8");
+  ok(code.includes("let recOrderBy = true;"), "フォルダ内で orderBy 条件を固定すること");
+  ok(code.includes("restartPending"), "400時にフォルダのページングを再開すること");
+  ok(!code.includes("url = buildRecUrl(false);\n            res = await fetch(url, {\n              headers: { Authorization: `Bearer ${token}` },\n              signal: signal || undefined,\n            });\n          }\n\n          if (res.ok)"),
+    "pageToken 付きで条件を変える旧再試行が残っていないこと");
+});
+
+test("drive-service.js: 一覧イベントは委譲で1回だけ結線する", () => {
+  const code = fs.readFileSync(path.join(__dirname, "../js/gdrive/drive-service.js"), "utf8");
+  ok(code.includes("let listEventsBound = false;"), "結線済みフラグがあること");
+  ok(code.includes('fileListEl.addEventListener("click"'), "click 委譲があること");
+  ok(code.includes('fileListEl.addEventListener("change"'), "change 委譲があること");
+  ok(!code.includes('querySelectorAll(".drive-folder-click")'), "行ごとの結線が残っていないこと");
+  ok(!code.includes('querySelectorAll(".drive-file-chk")'), "チェックボックス行ごとの結線が残っていないこと");
 });
 
 console.log("============================================================");
