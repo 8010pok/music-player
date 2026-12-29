@@ -3473,6 +3473,15 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
   let currentOrderByMode = "auto";
   // 一覧取得の多重実行防止（連打で同じ pageToken を二重使用しない）
   let driveListLoading = false;
+  // 現在表示中の一覧の種類（続き取得は必ずこれに合わせる。
+  // 検索状態の残りでフォルダ一覧の pageToken を検索クエリに使うと 400 になるため）
+  let currentListing = { type: "folder", folderId: currentFolderId };
+  // フォルダへ移動したら検索状態を解除する
+  const clearSearchState = () => {
+    currentSearch = "";
+    const input = container.querySelector("#drive-search-input");
+    if (input) input.value = "";
+  };
   let onlyUnadded = false;
   let driveSortMode = "name-asc";
   let existingTrackIds = new Set();
@@ -3838,6 +3847,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         currentFolderId = target.id;
         currentFolderName = target.name;
         saveLastBreadcrumbs();
+        clearSearchState();
         loadFolder(currentFolderId, false);
       });
     });
@@ -4095,12 +4105,12 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         handleImportFolder(quickBtn.dataset.folderId, quickBtn.dataset.folderName);
         return;
       }
-      // さらに読み込む
+      // さらに読み込む（表示中の一覧の種類に必ず合わせる）
       if (e.target.closest("#btn-drive-load-more")) {
-        if (currentSearch) {
-          searchDrive(currentSearch, true);
+        if (currentListing.type === "search") {
+          searchDrive(currentListing.q, true);
         } else {
-          loadFolder(currentFolderId, true);
+          loadFolder(currentListing.folderId, true);
         }
         return;
       }
@@ -4112,6 +4122,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
           currentFolderId = parent.id;
           currentFolderName = parent.name;
           saveLastBreadcrumbs();
+          clearSearchState();
           loadFolder(currentFolderId, false);
         }
         return;
@@ -4127,6 +4138,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         currentFolderId = folderId;
         currentFolderName = folderName;
         saveLastBreadcrumbs();
+        clearSearchState();
         loadFolder(folderId, false);
       }
     });
@@ -4172,6 +4184,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       selectedFileIds.clear();
       currentNextPageToken = null;
       currentOrderByMode = forceOrderByOff ? "off" : "auto";
+      currentListing = { type: "folder", folderId };
     }
     try {
       const res = await listDriveItems({
@@ -4224,6 +4237,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       selectedFileIds.clear();
       currentNextPageToken = null;
       currentOrderByMode = forceOrderByOff ? "off" : "auto";
+      currentListing = { type: "search", q };
     }
     try {
       const res = await listDriveItems({

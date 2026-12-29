@@ -413,6 +413,18 @@ test("drive-service.js: 一覧イベントは委譲で1回だけ結線する", (
   ok(!code.includes('querySelectorAll(".drive-file-chk")'), "チェックボックス行ごとの結線が残っていないこと");
 });
 
+test("drive-service.js: フォルダ遷移で検索状態を解除し、続き取得は表示中一覧に合わせる", () => {
+  const code = fs.readFileSync(path.join(__dirname, "../js/gdrive/drive-service.js"), "utf8");
+  ok(code.includes("const clearSearchState = () => {"), "検索解除ヘルパーがあること");
+  const clears = code.match(/clearSearchState\(\);/g) || [];
+  ok(clears.length >= 3, "フォルダクリック/上の階層/パンくずで検索を解除すること");
+  ok(code.includes('currentListing = { type: "folder", folderId };'), "フォルダ一覧を記録すること");
+  ok(code.includes('currentListing = { type: "search", q };'), "検索一覧を記録すること");
+  ok(code.includes('if (currentListing.type === "search")'), "続き取得は表示中一覧の種類で分岐すること");
+  ok(!code.includes("searchDrive(currentSearch, true)"),
+    "検索状態の残りで続き取得する旧分岐が残っていないこと");
+});
+
 console.log("============================================================");
 console.log(`合計: ${passed} / 成功: ${passed} / 失敗: 0`);
 console.log("Google Drive テスト成功 ✓");
