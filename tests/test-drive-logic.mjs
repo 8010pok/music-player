@@ -434,16 +434,17 @@ test("isSupportedDriveAudioFile: m4a は MIME によらず認識する", () => {
   strictEqual(isSupportedDriveAudioFile({ name: "a.M4A", mimeType: "application/octet-stream" }), true);
 });
 
-test("isSupportedDriveAudioFile: .mp4/.m4b 名でも audio/* なら音声として認識する", () => {
+test("isSupportedDriveAudioFile: .mp4/.m4b は動画判定でも音源として認識する", () => {
   strictEqual(isSupportedDriveAudioFile({ name: "a.mp4", mimeType: "audio/mp4" }), true);
+  strictEqual(isSupportedDriveAudioFile({ name: "a.mp4", mimeType: "video/mp4" }), true);
+  strictEqual(isSupportedDriveAudioFile({ name: "a.mp4", mimeType: "application/octet-stream" }), true);
   strictEqual(isSupportedDriveAudioFile({ name: "a.m4b", mimeType: "audio/mp4" }), true);
 });
 
-test("isSupportedDriveAudioFile: 動画・不明な .mp4 は従来通り除外する", () => {
-  strictEqual(isSupportedDriveAudioFile({ name: "a.mp4", mimeType: "video/mp4" }), false);
-  strictEqual(isSupportedDriveAudioFile({ name: "a.mp4", mimeType: "application/octet-stream" }), false);
+test("isSupportedDriveAudioFile: 未確認形式・非音声は従来通り除外する", () => {
   strictEqual(isSupportedDriveAudioFile({ name: "a.alac", mimeType: "audio/mp4" }), false);
   strictEqual(isSupportedDriveAudioFile({ name: "a.jpg", mimeType: "image/jpeg" }), false);
+  strictEqual(isSupportedDriveAudioFile({ name: "a.mov", mimeType: "video/quicktime" }), false);
 });
 
 console.log("============================================================");
