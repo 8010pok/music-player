@@ -2759,13 +2759,14 @@ function startPlayingWatchdog(attemptId, track, startTime, isDirectStream) {
       if (baseSession.isStale || baseSession !== activePlaybackSession) return;
       const curEl = getAudioElement();
       if (!curEl || curEl !== streamAudioEl) return;
-      // 4.5秒経っても readyState===0 (1バイトも届いていない) 場合のみキャッシュバスタ付きで1回だけ再接続
-      if (curEl.readyState > 0) return;
+      // 8.5秒経っても readyState===0 かつ 1バイトもバッファされていない場合のみキャッシュバスタ付きで1回だけ再接続
+      // （4.5秒だと 50MB+ の大型 FLAC の正常な初回読み込みを途中で強制切断して2倍時間がかかるため 8.5秒に緩和）
+      if (curEl.readyState > 0 || (curEl.buffered && curEl.buffered.length > 0)) return;
       const retryBaseUrl = getDriveProxyStreamUrl(track);
       if (!retryBaseUrl) return;
       const sep = retryBaseUrl.includes("?") ? "&" : "?";
       const bustUrl = `${retryBaseUrl}${sep}_r=${Date.now()}`;
-      console.warn("[audio-engine] Drive中継が4.5秒間 readyState=0 のため再接続を試行します:", track.id);
+      console.warn("[audio-engine] Drive中継が8.5秒間 readyState=0 のため再接続を試行します:", track.id);
       recordSessionDiagEvent("proxy_hang_nudge_retry", track.id);
       baseSession.proxyNudgeInProgress = true;
       try {
@@ -2808,7 +2809,7 @@ function startPlayingWatchdog(attemptId, track, startTime, isDirectStream) {
       } catch {
         baseSession.proxyNudgeInProgress = false;
       }
-    }, 4500);
+    }, 8500);
     if (typeof proxyHangNudgeTimer?.unref === "function") proxyHangNudgeTimer.unref();
   }
   state.playingWatchdogTimer = setTimeout(async () => {

@@ -993,14 +993,23 @@ export async function listDriveItems({ folderId = "root", query = "", pageToken 
   let q = "trashed = false";
   if (query.trim()) {
     const clean = escapeDriveQueryLiteral(query.trim());
-    q += ` and name contains '${clean}' and (mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
+    // Google Drive API v3 は多数の name contains OR 条件を併用すると 400 Invalid Value を返すため、
+    // 検索時はシンプルなクエリで取得し、フォルダ・対応音源の厳密判定はクライアント側で行う。
+    q += ` and name contains '${clean}'`;
   } else {
     const safeFolderId = assertValidDriveFolderId(folderId);
-    q += ` and '${safeFolderId}' in parents and (mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
+    q += ` and '${safeFolderId}' in parents`;
   }
 
-  let url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=${pageSize}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)&orderBy=folder,name`;
-  if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
+  const buildListUrl = (withOrderBy) => {
+    let u = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=${pageSize}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)`;
+    if (withOrderBy) u += `&orderBy=folder,name`;
+    if (pageToken) u += `&pageToken=${encodeURIComponent(pageToken)}`;
+    return u;
+  };
+
+  let usedOrderBy = true;
+  let url = buildListUrl(true);
 
   let res = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
@@ -1017,6 +1026,15 @@ export async function listDriveItems({ folderId = "root", query = "", pageToken 
     }
   }
 
+  // Drive API が orderBy 併用等で 400 Invalid Value を返した場合は orderBy を外して1回再試行
+  if (res.status === 400) {
+    usedOrderBy = false;
+    url = buildListUrl(false);
+    res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  }
+
   if (!res.ok) {
     if (res.status === 401) {
       await clearExpiredDriveToken();
@@ -1027,13 +1045,19 @@ export async function listDriveItems({ folderId = "root", query = "", pageToken 
   }
 
   const data = await res.json();
-  // Google Drive API の `name contains '.mp3'` は部分一致のため、
-  // `song.mp3.json` や `cover.flac.jpeg` 等の非音声ファイルが混入し得る。
   // フォルダまたは確認済み音声ファイルのみに厳密フィルタリングして返す。
   const rawFiles = Array.isArray(data.files) ? data.files : [];
   const filteredFiles = rawFiles.filter(
     (f) => f && (f.mimeType === "application/vnd.google-apps.folder" || isSupportedDriveAudioFile(f))
   );
+  if (!usedOrderBy) {
+    filteredFiles.sort((a, b) => {
+      const aFolder = a.mimeType === "application/vnd.google-apps.folder" ? 0 : 1;
+      const bFolder = b.mimeType === "application/vnd.google-apps.folder" ? 0 : 1;
+      if (aFolder !== bFolder) return aFolder - bFolder;
+      return String(a.name || "").localeCompare(String(b.name || ""), "ja", { numeric: true });
+    });
+  }
   return {
     files: filteredFiles,
     nextPageToken: data.nextPageToken || null,
@@ -1213,9 +1237,14 @@ export async function fetchFolderAudioFilesRecursive(
       }
 
       const safeCurFolderId = assertValidDriveFolderId(curFolderId);
-      const q = `trashed = false and '${safeCurFolderId}' in parents and (mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut' or mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' or name contains '.flac' or name contains '.ogg' or name contains '.wav' or name contains '.aac' or name contains '.opus' or name contains '.webm')`;
-      let url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=100&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,shortcutDetails)&orderBy=folder,name`;
-      if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
+      const q = `trashed = false and '${safeCurFolderId}' in parents`;
+      const buildRecUrl = (withOrderBy) => {
+        let u = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=200&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,shortcutDetails)`;
+        if (withOrderBy) u += `&orderBy=folder,name`;
+        if (pageToken) u += `&pageToken=${encodeURIComponent(pageToken)}`;
+        return u;
+      };
+      let url = buildRecUrl(true);
 
       let res = null;
       let attempt = 0;
@@ -1247,6 +1276,14 @@ export async function fetchFolderAudioFilesRecursive(
               authRequired = true;
               break;
             }
+          }
+
+          if (res.status === 400) {
+            url = buildRecUrl(false);
+            res = await fetch(url, {
+              headers: { Authorization: `Bearer ${token}` },
+              signal: signal || undefined,
+            });
           }
 
           if (res.ok) {
