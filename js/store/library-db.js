@@ -19,6 +19,7 @@ const DB_VERSION = 1;
 let _dbPromise = null;
 let _mutationListeners = [];
 let _syncScopeActive = false;
+let _syncRunning = false;
 
 // ページ遷移高速化用インメモリトラックキャッシュ（書き込み時に自動同期・バージョン更新）
 let _tracksMemoryCache = null;
@@ -92,6 +93,15 @@ export function setSyncScope(active) {
  */
 export function isSyncScopeActive() {
   return _syncScopeActive;
+}
+
+/** 端末間同期の実行中フラグ（取り込みと重ねないための排他用） */
+export function setSyncRunning(active) {
+  _syncRunning = !!active;
+}
+
+export function isSyncRunning() {
+  return _syncRunning;
 }
 
 /**
