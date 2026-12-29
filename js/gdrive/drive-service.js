@@ -1152,24 +1152,25 @@ export function isSupportedDriveAudioFile(file) {
   const ext = getFileExtension(file.name);
   const hasSupportedExt = CONFIRMED_AUDIO_EXTENSIONS.includes(ext);
 
-  // 1. application/octet-stream: 音声拡張子を持つ場合のみ許可
+  // 1. .mp4 / .m4b は Drive が動画判定 (video/mp4) でも音源として扱う
+  // （中身が音声の m4a が .mp4 名・動画判定になっているケースが多いため。
+  //   メタ解析・再生側は m4a として対応済み。本人決定 2026-12-29）
+  if (ext === "mp4" || ext === "m4b") {
+    return true;
+  }
+
+  // 2. application/octet-stream: 音声拡張子を持つ場合のみ許可
   if (mime === "application/octet-stream") {
     return hasSupportedExt;
   }
 
-  // 2. 拡張子が確認済み音声形式（大文字小文字問わず）
+  // 3. 拡張子が確認済み音声形式（大文字小文字問わず）
   if (hasSupportedExt) {
     return true;
   }
 
-  // 3. MIME タイプが audio/ で始まる場合
+  // 4. MIME タイプが audio/ で始まる場合
   if (mime && mime.startsWith("audio/")) {
-    // .mp4 / .m4b 名でも Drive が audio/* と判定しているものは音声として扱う
-    // （m4a が .mp4 名で保存されているケース。メタ解析・再生側は m4a として対応済み。
-    //   video/mp4 の .mp4 は動画として従来通り除外）
-    if (ext === "mp4" || ext === "m4b") {
-      return true;
-    }
     // 明示的に非対応/未確認拡張子が付与されている場合は除外
     if (ext && !hasSupportedExt) {
       return false;
