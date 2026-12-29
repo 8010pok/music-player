@@ -20,6 +20,34 @@ import { getAlbumKey, getAlbumArtist } from "../metadata/album-util.js";
 const MAX_DIAGNOSES = 50;
 const _importAlbumDiagnoses = [];
 
+// 取り込み中にアプリが落ちた（iOS のメモリ kill 等）場合に、どの段階で落ちたかを
+// 次回起動時に確認するための記録。各段階の開始前に同期的に localStorage へ書く。
+// 正常完了したら消すので、記録が残っている = 前回途中で落ちた、という意味になる。
+const IMPORT_DIAG_KEY = "music-player.import-diag";
+
+export function writeImportDiag(stage, extra = {}) {
+  try {
+    localStorage.setItem(IMPORT_DIAG_KEY, JSON.stringify({
+      at: new Date().toISOString(),
+      stage,
+      ...extra,
+    }));
+  } catch {}
+}
+
+export function readImportDiag() {
+  try {
+    const raw = localStorage.getItem(IMPORT_DIAG_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearImportDiag() {
+  try { localStorage.removeItem(IMPORT_DIAG_KEY); } catch {}
+}
+
 /**
  * 直近のアルバム分類診断情報（最大50件）を取得
  * @returns {Array<object>}
@@ -2817,7 +2845,21 @@ export function buildDriveTrackRecord({
  * @param {{ cacheBlobs?: boolean, normalizeAudio?: boolean, defaultAlbumName?: string, onProgress?: (current: number, total: number, file: object) => void }} [opts]
  * @returns {Promise<{ selected: number, discovered: number, attempted: number, added: number, updated: number, skippedSameFile: number, restored: number, failed: number, unsupported: number, tombstoned: number, partialFolders: number, failures: Array<object> }>}
  */
-export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false, normalizeAudio = false, defaultAlbumName = "", importTarget = null, onProgress } = {}) {
+// 取り込みの直列化: 2フォルダ同時に開始されても並行実行せず、順番に処理する
+let _importChain = Promise.resolve();
+
+export function importDriveFilesToLibrary(driveFiles, options = {}) {
+  const run = _importChain.then(() => importDriveFilesToLibraryInner(driveFiles, options));
+  _importChain = run.catch(() => {});
+  return run;
+}
+
+async function importDriveFilesToLibraryInner(driveFiles, { cacheBlobs = false, normalizeAudio = false, defaultAlbumName = "", importTarget = null, onProgress } = {}) {
+  writeImportDiag("import_start", {
+    total: Array.isArray(driveFiles) ? driveFiles.length : 0,
+    cacheBlobs: !!cacheBlobs,
+    normalizeAudio: !!normalizeAudio,
+  });
   let added = 0;
   let updated = 0;
   let restored = 0;
@@ -2847,6 +2889,13 @@ export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false
 
   for (let i = 0; i < driveFiles.length; i++) {
     const file = driveFiles[i];
+    writeImportDiag("file_start", {
+      index: i + 1,
+      total: driveFiles.length,
+      name: file?.name || "",
+      mimeType: file?.mimeType || "",
+      size: file?.size || "",
+    });
     if (typeof onProgress === "function") {
       onProgress(i + 1, driveFiles.length, file);
     }
@@ -2896,6 +2945,7 @@ export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false
       const shouldFetchBlob = cacheBlobs || normalizeAudio;
 
       if (shouldFetchBlob) {
+        writeImportDiag("blob_fetch", { name: file.name });
         // Blob をダウンロードして完全メタデータを抽出
         let blob = await fetchDriveAudioBlob(file.id);
         let normResult = null;
@@ -2921,6 +2971,7 @@ export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false
           }
         }
 
+        writeImportDiag("metadata", { name: file.name, blobSize: blob?.size || 0 });
         const meta = await extractMetadata(blob, file.name);
         let duration = meta.duration;
         if ((!duration || duration <= 0) && typeof document !== "undefined") {
@@ -2944,6 +2995,7 @@ export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false
         });
 
         // 3. putTrack 実行
+        writeImportDiag("put_track", { name: file.name, cached: true });
         await putTrack(track, blob);
 
         // 4. putTrack 成功確認後にのみ同一 track ID の Tombstone を安全に解除
@@ -2980,8 +3032,10 @@ export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false
         // メタデータレコードを作成（音源 Blob は再生時にオンデマンドで取得・ストリーミング）
         let extractedMeta = null;
         try {
+          writeImportDiag("header_fetch", { name: file.name });
           const headerBlob = await fetchDriveAudioHeader(file.id, 1572864, parseInt(file.size, 10) || 0);
           if (headerBlob && headerBlob.size > 0) {
+            writeImportDiag("metadata", { name: file.name, blobSize: headerBlob.size });
             extractedMeta = await extractMetadata(headerBlob, file.name);
           }
         } catch (e) {
@@ -3009,6 +3063,7 @@ export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false
         }
 
         // 3. putTrack 実行
+        writeImportDiag("put_track", { name: file.name, cached: false });
         await putTrack(track, null);
 
         // 4. putTrack 成功確認後にのみ同一 track ID の Tombstone を安全に解除
@@ -3062,6 +3117,7 @@ export async function importDriveFilesToLibrary(driveFiles, { cacheBlobs = false
     await new Promise((r) => setTimeout(r, 0));
   }
 
+  writeImportDiag("import_done", { added, updated, failed });
   return {
     selected,
     discovered,
@@ -3318,6 +3374,20 @@ function stripExt(name) {
  * @param {{ onImported?: (res?: object) => void, importTarget?: object|null }} [opts]
  */
 export async function openDriveImportModal({ onImported, importTarget = null } = {}) {
+  // 前回取り込み途中でアプリが落ちていたら、落ちた段階を表示する（原因特定用）
+  const prevDiag = readImportDiag();
+  if (prevDiag && prevDiag.stage && prevDiag.stage !== "import_done") {
+    clearImportDiag();
+    setTimeout(() => {
+      toast(
+        `⚠️ 前回取り込み中に落ちた記録: stage=${prevDiag.stage}` +
+        (prevDiag.name ? ` / ${prevDiag.name}` : "") +
+        (prevDiag.folderName ? ` / フォルダ: ${prevDiag.folderName}` : "") +
+        (prevDiag.index ? ` / ${prevDiag.index}/${prevDiag.total}曲目` : ""),
+        "warn"
+      );
+    }, 600);
+  }
   const isConnected = await isDriveConnected();
   const pub = getPublic();
 
@@ -3671,6 +3741,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
               },
             });
 
+            writeImportDiag("post_import", { via: "selected" });
             const { added, updated, failed, unsupported, attempted } = importRes;
             const totalSuccess = (added || 0) + (updated || 0);
             const totalFailed = (failed || 0) + (unsupported || 0);
@@ -3724,6 +3795,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
             toast(`インポート中にエラーが発生しました: ${err.message}`, "err");
             progressEl.style.display = "none";
           } finally {
+            clearImportDiag();
             if (importBtn) {
               importBtn.disabled = false;
               importBtn.textContent = "選択した曲を追加 (0件)";
@@ -3874,6 +3946,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         fillEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
       }
     };
+    writeImportDiag("folder_explore", { folderName });
     setFolderProgress(`フォルダ「${folderName}」を探索中…`, 5);
 
     const folderBtn = container.querySelector("#btn-drive-import-folder");
@@ -3931,6 +4004,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         },
       });
 
+      writeImportDiag("post_import", { via: "folder", folderName });
       const { added, updated, failed, unsupported, attempted } = importRes;
       const totalSuccess = (added || 0) + (updated || 0);
       const totalFailed = (failed || 0) + (unsupported || 0);
@@ -3975,6 +4049,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
     } catch (err) {
       toast(`フォルダ追加エラー: ${err.message}`, "err");
     } finally {
+      clearImportDiag();
       progressEl.style.display = "none";
       if (folderBtn) folderBtn.disabled = false;
     }

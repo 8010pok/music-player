@@ -447,6 +447,18 @@ test("isSupportedDriveAudioFile: 未確認形式・非音声は従来通り除�
   strictEqual(isSupportedDriveAudioFile({ name: "a.mov", mimeType: "video/quicktime" }), false);
 });
 
+console.log("=== 取り込み直列化・落下記録 ===");
+
+test("drive-service.js: 取り込みは直列化され段階記録が残る", () => {
+  const src = fs.readFileSync(path.join(__dirname, "../js/gdrive/drive-service.js"), "utf8");
+  ok(src.includes("_importChain"), "import mutex chain exists");
+  ok(src.includes("importDriveFilesToLibraryInner"), "inner import function exists");
+  ok(src.includes('writeImportDiag("header_fetch"'), "header_fetch stage recorded");
+  ok(src.includes('writeImportDiag("metadata"'), "metadata stage recorded");
+  ok(src.includes('writeImportDiag("put_track"'), "put_track stage recorded");
+  ok(src.includes("readImportDiag()"), "previous crash diag is read on modal open");
+});
+
 console.log("============================================================");
 console.log(`合計: ${passed} / 成功: ${passed} / 失敗: 0`);
 console.log("Google Drive テスト成功 ✓");
