@@ -2860,13 +2860,31 @@ export function buildDriveTrackRecord({
  * @param {{ cacheBlobs?: boolean, normalizeAudio?: boolean, defaultAlbumName?: string, onProgress?: (current: number, total: number, file: object) => void }} [opts]
  * @returns {Promise<{ selected: number, discovered: number, attempted: number, added: number, updated: number, skippedSameFile: number, restored: number, failed: number, unsupported: number, tombstoned: number, partialFolders: number, failures: Array<object> }>}
  */
-// 取り込みの直列化: 2フォルダ同時に開始されても並行実行せず、順番に処理する
+// 取り込みの直列化: 2フォルダ同時に開始されても並行実行せず、順番に処理する。
+// フォルダ探索も同じキューに入れる（探索と取り込みが重なると落ちる事象が
+// 実機で確認されたため。2026-12-29 stage=folder_explore）。
 let _importChain = Promise.resolve();
+let _importBusyCount = 0;
 
-export function importDriveFilesToLibrary(driveFiles, options = {}) {
-  const run = _importChain.then(() => importDriveFilesToLibraryInner(driveFiles, options));
+export function queueDriveImportOperation(fn) {
+  _importBusyCount++;
+  const run = _importChain.then(async () => {
+    try {
+      return await fn();
+    } finally {
+      _importBusyCount--;
+    }
+  });
   _importChain = run.catch(() => {});
   return run;
+}
+
+export function isDriveImportBusy() {
+  return _importBusyCount > 0;
+}
+
+export function importDriveFilesToLibrary(driveFiles, options = {}) {
+  return queueDriveImportOperation(() => importDriveFilesToLibraryInner(driveFiles, options));
 }
 
 async function importDriveFilesToLibraryInner(driveFiles, { cacheBlobs = false, normalizeAudio = false, defaultAlbumName = "", importTarget = null, onProgress } = {}) {
@@ -3966,15 +3984,23 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         fillEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
       }
     };
-    writeImportDiag("folder_explore", { folderName });
-    setFolderProgress(`フォルダ「${folderName}」を探索中…`, 5);
+    if (isDriveImportBusy()) {
+      setFolderProgress(`フォルダ「${folderName}」は順番待ち中…`, 5);
+    } else {
+      setFolderProgress(`フォルダ「${folderName}」を探索中…`, 5);
+    }
 
     const folderBtn = container.querySelector("#btn-drive-import-folder");
     if (folderBtn) folderBtn.disabled = true;
 
     try {
-      const folderRes = await fetchFolderAudioFilesRecursive(folderId, {
-        onProgress: (msg) => { setFolderProgress(msg, 15); },
+      // 探索も取り込みと同じ直列キューで実行し、他フォルダの取り込みと重ねない
+      const folderRes = await queueDriveImportOperation(async () => {
+        writeImportDiag("folder_explore", { folderName });
+        setFolderProgress(`フォルダ「${folderName}」を探索中…`, 5);
+        return fetchFolderAudioFilesRecursive(folderId, {
+          onProgress: (msg) => { setFolderProgress(msg, 15); },
+        });
       });
 
       // 1. 中断時の処理（エラーとみなさずキャンセルとして扱う）
