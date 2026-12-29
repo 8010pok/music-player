@@ -8,7 +8,7 @@
  */
 
 import { getPublic, setPublic, getSecret, setSecret } from "../store/settings.js";
-import { putTrack, getTrack, getAllTracks, getBlob, hasCachedBlob, updateTrack, deleteCachedBlob } from "../store/library-db.js";
+import { putTrack, getTrack, getAllTracks, getAllTracksCached, getBlob, hasCachedBlob, updateTrack, deleteCachedBlob } from "../store/library-db.js";
 import { extractMetadata, readDurationViaAudio } from "../metadata/index.js";
 import { formatFromName, mimeFromName } from "../metadata/util.js";
 import { openModal, toast, escapeHtml, escapeAttr } from "../ui/components.js";
@@ -2906,7 +2906,7 @@ async function importDriveFilesToLibraryInner(driveFiles, { cacheBlobs = false, 
   const discovered = selected;
   let partialFolders = 0;
 
-  const allExistingTracks = await getAllTracks().catch(() => []);
+  const allExistingTracks = await getAllTracksCached().catch(() => []);
   const existingByIdMap = new Map();
   const existingByDriveIdMap = new Map();
   for (const t of allExistingTracks) {
@@ -3601,7 +3601,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
   let driveSortMode = "name-asc";
   let existingTrackIds = new Set();
   try {
-    const existing = await getAllTracks();
+    const existing = await getAllTracksCached();
     existingTrackIds = new Set(existing.map((t) => t.id));
   } catch {}
 
@@ -3810,7 +3810,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
             }
 
             try {
-              const latest = await getAllTracks();
+              const latest = await getAllTracksCached();
               existingTrackIds = new Set(latest.map((t) => t.id));
             } catch {
               if (totalFailed === 0) {
@@ -3822,7 +3822,12 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
             selectedFileIds.clear();
             renderItems(displayedItems, false);
             updateCount();
-            if (typeof onImported === "function") onImported(importRes);
+            if (typeof onImported === "function") {
+              await queueDriveImportOperation(async () => {
+                writeImportDiag("post_import_refresh", { via: "selected" });
+                await onImported(importRes);
+              });
+            }
             setProgressUI(
               totalFailed > 0
                 ? `⚠️ ${totalSuccess} 件を追加/更新、${totalFailed} 件失敗しました。続けて別のフォルダや曲もインポートできます`
@@ -3987,6 +3992,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
     if (isDriveImportBusy()) {
       setFolderProgress(`フォルダ「${folderName}」は順番待ち中…`, 5);
     } else {
+      writeImportDiag("folder_import_click", { folderName });
       setFolderProgress(`フォルダ「${folderName}」を探索中…`, 5);
     }
 
@@ -4081,7 +4087,7 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
       }
 
       try {
-        const latest = await getAllTracks();
+        const latest = await getAllTracksCached();
         existingTrackIds = new Set(latest.map((t) => t.id));
       } catch {
         if (totalFailed === 0) {
@@ -4091,7 +4097,12 @@ export async function openDriveImportModal({ onImported, importTarget = null } =
         }
       }
       renderItems(displayedItems, false);
-      if (typeof onImported === "function") onImported(importRes);
+      if (typeof onImported === "function") {
+        await queueDriveImportOperation(async () => {
+          writeImportDiag("post_import_refresh", { via: "folder", folderName });
+          await onImported(importRes);
+        });
+      }
     } catch (err) {
       toast(`フォルダ追加エラー: ${err.message}`, "err");
     } finally {
