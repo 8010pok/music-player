@@ -459,6 +459,7 @@ test("drive-service.js: 取り込みは直列化され段階記録が残る", ()
   ok(src.includes("readImportDiag()"), "previous crash diag is read on modal open");
   ok(src.includes('writeImportDiag("header_response"'), "header response diag recorded");
   ok(src.includes('writeImportDiag("header_skip_no_stream"'), "unbounded header download is prevented");
+  ok(src.includes("queueDriveImportOperation"), "folder explore shares the import queue");
 });
 
 console.log("============================================================");
