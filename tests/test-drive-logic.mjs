@@ -23,6 +23,7 @@ import {
   isInvalidDriveAlbum,
   getDriveStreamUrl,
   buildDriveListAttempts,
+  isSupportedDriveAudioFile,
 } from "../js/gdrive/drive-service.js";
 import { isSuspectPartialHeaderDuration } from "../js/store/library-db.js";
 import { parseMp3 } from "../js/metadata/parse-mp3.js";
@@ -423,6 +424,26 @@ test("drive-service.js: フォルダ遷移で検索状態を解除し、続き�
   ok(code.includes('if (currentListing.type === "search")'), "続き取得は表示中一覧の種類で分岐すること");
   ok(!code.includes("searchDrive(currentSearch, true)"),
     "検索状態の残りで続き取得する旧分岐が残っていないこと");
+});
+
+console.log("=== Drive 音源判定 (m4a/mp4) ===");
+
+test("isSupportedDriveAudioFile: m4a は MIME によらず認識する", () => {
+  strictEqual(isSupportedDriveAudioFile({ name: "a.m4a", mimeType: "audio/mp4" }), true);
+  strictEqual(isSupportedDriveAudioFile({ name: "a.m4a", mimeType: "video/mp4" }), true);
+  strictEqual(isSupportedDriveAudioFile({ name: "a.M4A", mimeType: "application/octet-stream" }), true);
+});
+
+test("isSupportedDriveAudioFile: .mp4/.m4b 名でも audio/* なら音声として認識する", () => {
+  strictEqual(isSupportedDriveAudioFile({ name: "a.mp4", mimeType: "audio/mp4" }), true);
+  strictEqual(isSupportedDriveAudioFile({ name: "a.m4b", mimeType: "audio/mp4" }), true);
+});
+
+test("isSupportedDriveAudioFile: 動画・不明な .mp4 は従来通り除外する", () => {
+  strictEqual(isSupportedDriveAudioFile({ name: "a.mp4", mimeType: "video/mp4" }), false);
+  strictEqual(isSupportedDriveAudioFile({ name: "a.mp4", mimeType: "application/octet-stream" }), false);
+  strictEqual(isSupportedDriveAudioFile({ name: "a.alac", mimeType: "audio/mp4" }), false);
+  strictEqual(isSupportedDriveAudioFile({ name: "a.jpg", mimeType: "image/jpeg" }), false);
 });
 
 console.log("============================================================");

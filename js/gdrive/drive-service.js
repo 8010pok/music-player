@@ -1164,6 +1164,12 @@ export function isSupportedDriveAudioFile(file) {
 
   // 3. MIME タイプが audio/ で始まる場合
   if (mime && mime.startsWith("audio/")) {
+    // .mp4 / .m4b 名でも Drive が audio/* と判定しているものは音声として扱う
+    // （m4a が .mp4 名で保存されているケース。メタ解析・再生側は m4a として対応済み。
+    //   video/mp4 の .mp4 は動画として従来通り除外）
+    if (ext === "mp4" || ext === "m4b") {
+      return true;
+    }
     // 明示的に非対応/未確認拡張子が付与されている場合は除外
     if (ext && !hasSupportedExt) {
       return false;
