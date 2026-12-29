@@ -1272,8 +1272,11 @@ function notifyUncachedFastStreamOnce() {
 
 let activeBackgroundCacheController = null;
 let activeBackgroundCacheTrackId = null;
+const backgroundCacheDoneCallbacks = new Map(); // trackId -> Set<fn>（完了時通知）
 
-function abortActiveBackgroundCache() {
+function abortActiveBackgroundCache(exceptTrackId = null) {
+  // 再生開始する曲自身のキャッシュ取得は中断しない（次曲先行キャッシュの継続）
+  if (exceptTrackId && activeBackgroundCacheTrackId === exceptTrackId) return;
   if (activeBackgroundCacheController) {
     try { activeBackgroundCacheController.abort(); } catch {}
     activeBackgroundCacheController = null;
@@ -1281,8 +1284,12 @@ function abortActiveBackgroundCache() {
   }
 }
 
-function startBackgroundDriveCache(trackId, t0) {
+function startBackgroundDriveCache(trackId, t0, onDone = null) {
   if (!trackId || typeof trackId !== "string" || !trackId.startsWith("gd-")) return;
+  if (onDone) {
+    if (!backgroundCacheDoneCallbacks.has(trackId)) backgroundCacheDoneCallbacks.set(trackId, new Set());
+    backgroundCacheDoneCallbacks.get(trackId).add(onDone);
+  }
   if (activeBackgroundCacheTrackId === trackId) return;
   activeBackgroundCacheTrackId = trackId;
   const controller = new AbortController();
@@ -1293,6 +1300,11 @@ function startBackgroundDriveCache(trackId, t0) {
     .then(() => {
       if (!controller.signal.aborted) {
         logPerfMark(trackId, "background_cache_completed", t0);
+        const cbs = backgroundCacheDoneCallbacks.get(trackId);
+        if (cbs) {
+          backgroundCacheDoneCallbacks.delete(trackId);
+          for (const cb of cbs) { try { cb(trackId); } catch {} }
+        }
         // ★ 重要: 再生中の audioEl.src は絶対に途中で Blob URL に差し替えない！
         // 音途切れ・位置飛び・Last.fm二重送信・ギャップレス破損を防止。
         // 次回再生時から自動的に IndexedDB キャッシュ (Blob URL) が使われる。
@@ -1947,6 +1959,8 @@ const state = {
   preloadUrl: null,       // プリロード済み object URL（未使用なら revoke 対象）
   preloadToken: 0,        // プリロード要求の世代カウンタ（in-flight の stale 破棄用）
   preloadingId: null,     // 現在 getBlob 取得中のトラック id（二重取得防止）
+  preloadMissId: null,    // 次曲プリロードで blob が無かったトラック id（再確認スロットリング用）
+  preloadMissAt: 0,       // 上記ミスの記録時刻 (ms)
   lastSessionSaveAt: 0,   // 再生セッション状態の localStorage 自動保存スロットリング用
   isWaitingOrStalled: false, // バッファリング中または stall 状態
   isSeeking: false,          // シーク操作中フラグ
@@ -4145,6 +4159,13 @@ function schedulePreload() {
   if (state.preloadTrackId === track.id && state.preloadUrl) return;
   // 既に同じ曲を取得中 → 二重 getBlob を避ける (setShuffle/setRepeat 連打対策)
   if (state.preloadingId === track.id) return;
+  // 次曲 blob が無い状態での再確認スロットリング:
+  // timeupdate のプリロード監視が毎回 IndexedDB を叩き続けるのを防ぐ
+  if (
+    state.preloadMissId === track.id &&
+    Date.now() - state.preloadMissAt < 15000 &&
+    (!state.preloadUrl || state.preloadTrackId === track.id)
+  ) return;
 
   // 古いプリロード (別曲) を破棄して新規取得 (clearPreload が token++ で in-flight を無効化)
   clearPreload();
@@ -4162,7 +4183,35 @@ function schedulePreload() {
     .then(async (rawBlob) => {
       // 取得中に曲が変わっていたら破棄 (stale)
       if (token !== state.preloadToken) return;
-      if (!rawBlob) return; // 見つからない → ended 時に fallback (loadAndPlay) でスキップ判定
+      if (!rawBlob) {
+        // ミスを記録し、再確認を15秒間隔に間引く（監視の IDB 連打防止）。
+        // ended 時は従来通り fallback (loadAndPlay / 同期プロキシ遷移) で扱う。
+        state.preloadMissId = targetId;
+        state.preloadMissAt = Date.now();
+        // プロキシ再生では次曲が未キャッシュのままだと遷移時にストリーム開始待ち
+        // （数秒の曲間）になる。再生中に次曲を先行キャッシュし、完了したら
+        // プリロードし直して blob 経路で遷移できるようにする。
+        // 取得は端末から Drive へ直接行うため中継サーバーの転送量は増えない。
+        if (
+          shouldOnlyUseCached &&
+          pub.gdriveAutoCache !== false &&
+          !activeBackgroundCacheTrackId &&
+          appState.get().playbackStatus === "playing"
+        ) {
+          startBackgroundDriveCache(targetId, Date.now(), () => {
+            if (state.preloadMissId === targetId) {
+              state.preloadMissId = null;
+              state.preloadMissAt = 0;
+            }
+            schedulePreload();
+          });
+        }
+        return;
+      }
+      if (state.preloadMissId === targetId) {
+        state.preloadMissId = null;
+        state.preloadMissAt = 0;
+      }
       if (isCachedBlobSuspect(rawBlob, track)) {
         evictMemoryBlob(targetId);
         if (isDriveTrack(track)) deleteCachedBlob(targetId).catch(() => {});
@@ -4248,7 +4297,7 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
   state.preloadTrackId = null;
   state.preloadingId = null;
   state.preloadToken++;
-  abortActiveBackgroundCache();
+  abortActiveBackgroundCache(track?.id);
 
   // ★ キーチェンジ（音程変更）の反映: track に固定された keyShift または 0 (前曲の値は絶対流用しない)
   const trackKeyShift = session.requestedKeyShift;
@@ -4334,8 +4383,10 @@ function playPreloadedSync(index, track, url, { isDirectStream = false, standbyE
   updateMediaSessionMetadata(track);
 
   // 未キャッシュ Google Drive 曲のバックグラウンドキャッシュ開始（playing 到達時のみ・1回限定）
-  // ※ driveProxyStreamEnabled 有効時は二重通信・帯域競合による途中無音化を防ぐため抑止
-  if (isDirectStream && track?.id && !pub.driveProxyStreamEnabled) {
+  // プロキシ再生中も行う: 取得は端末から Drive へ直接行うため中継転送量は増えず、
+  // 次回再生・次曲遷移が blob 経路になって開始待ちが消える。
+  // 帯域競合を避けるため開始は playing 到達後に限定する（従来通り）。
+  if (isDirectStream && track?.id) {
     const onPlayingOnce = () => {
       audioEl.removeEventListener("playing", onPlayingOnce);
       if (myToken !== state.transitionToken) return;
@@ -5395,7 +5446,8 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
   logPerfMark(track.id, "track_resolved", t0);
 
   // 前曲のバックグラウンドキャッシュが進行中の場合、不要な通信を即座に中断
-  abortActiveBackgroundCache();
+  // （再生開始する曲自身の先行キャッシュは継続させる）
+  abortActiveBackgroundCache(track?.id);
 
   teardownStandby();
   setupAudioSession();
@@ -5886,11 +5938,9 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
     const triggerBgCache = () => {
       if (bgCacheTriggered) return;
       bgCacheTriggered = true;
-      // ★ Section 9: driveProxyStreamEnabled の検証中は、二重通信と帯域競合を防止するため
-      // バックグラウンド全量キャッシュを即座に開始せず、まずは中継ストリーミング単体の安定性と速度を検証
-      if (pub.driveProxyStreamEnabled) {
-        return;
-      }
+      // プロキシ再生中もバックグラウンドキャッシュする（取得は端末から Drive へ直接。
+      // 中継転送量は増えず、次回再生が blob 経路になって開始待ちが消える）。
+      // 開始は playing 到達時のみで、ストリーム開始直後の帯域競合は避ける。
       if (isUncachedDirectStream && isDrive && myToken === state.transitionToken) {
         startBackgroundDriveCache(track.id, t0);
       }

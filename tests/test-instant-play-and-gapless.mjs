@@ -190,6 +190,48 @@ runTest("audio-engine.js: 曲間遷移の診断記録 (noteTransition / transiti
   assert.ok(code.includes('noteTransition("next", "standby", t)'), "playNext のスタンバイ分岐で記録すること");
 });
 
+runTest("audio-engine.js: プロキシ再生中もバックグラウンドキャッシュが抑止されない", () => {
+  const code = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf8");
+  assert.ok(!code.includes("isDirectStream && track?.id && !pub.driveProxyStreamEnabled"),
+    "playPreloadedSync の bg キャッシュ開始にプロキシ抑止ガードが無いこと");
+  const trig = code.match(/const triggerBgCache = \(\) => \{[\s\S]*?\n    \};/);
+  assert.ok(trig, "triggerBgCache が見つかること");
+  assert.ok(!trig[0].includes("driveProxyStreamEnabled"),
+    "loadAndPlay の triggerBgCache にプロキシ抑止が無いこと");
+  assert.ok(trig[0].includes("startBackgroundDriveCache(track.id, t0)"),
+    "triggerBgCache が現在曲の bg キャッシュを開始すること");
+});
+
+runTest("audio-engine.js: 次曲の先行キャッシュとプリロード再確認スロットリング", () => {
+  const code = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf8");
+  // ミス記録と15秒スロットリング
+  assert.match(code, /preloadMissId: null/);
+  assert.match(code, /state\.preloadMissId === track\.id &&\s*\n\s*Date\.now\(\) - state\.preloadMissAt < 15000/);
+  assert.ok(code.includes("state.preloadMissId = targetId;"), "ミス時に preloadMissId を記録すること");
+  // 次曲先行キャッシュ: 再生中のみ・他キャッシュ非稼働時のみ・完了後に schedulePreload 再実行
+  const sp = code.match(/function schedulePreload\(\) \{[\s\S]*?\n\}/);
+  assert.ok(sp, "schedulePreload が見つかること");
+  assert.ok(sp[0].includes("startBackgroundDriveCache(targetId, Date.now(), () => {"),
+    "次曲未キャッシュ時に先行キャッシュを開始すること");
+  assert.ok(sp[0].includes('appState.get().playbackStatus === "playing"'),
+    "先行キャッシュは再生中のみ開始すること");
+  assert.ok(sp[0].includes("!activeBackgroundCacheTrackId"),
+    "他トラックのキャッシュ稼働中は開始しないこと");
+  assert.ok(sp[0].includes("pub.gdriveAutoCache !== false"),
+    "自動キャッシュ設定OFF時は開始しないこと");
+});
+
+runTest("audio-engine.js: 再生開始する曲自身の先行キャッシュは遷移で中断されない", () => {
+  const code = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf8");
+  assert.match(code, /function abortActiveBackgroundCache\(exceptTrackId = null\)/);
+  assert.ok(code.includes("if (exceptTrackId && activeBackgroundCacheTrackId === exceptTrackId) return;"),
+    "exceptTrackId 一致時は中断しないこと");
+  const exceptCalls = code.match(/abortActiveBackgroundCache\(track\?\.id\)/g) || [];
+  assert.ok(exceptCalls.length >= 2, "loadAndPlay / playPreloadedSync の両方で except 指定すること");
+  assert.match(code, /function startBackgroundDriveCache\(trackId, t0, onDone = null\)/);
+  assert.ok(code.includes("backgroundCacheDoneCallbacks"), "完了コールバック登録があること");
+});
+
 console.log("\n============================================================");
 console.log(`合計: ${total} / 成功: ${passed} / 失敗: ${total - passed}`);
 if (total === passed) {
