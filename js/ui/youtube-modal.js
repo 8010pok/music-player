@@ -235,6 +235,7 @@ export function openYouTubeDownloadModal({ onSaved = null } = {}) {
   `;
 
   let currentAudioBuffer = null;
+  let currentOriginalBuffer = null; // 取得した原本ストリーム（再エンコード回避用）
   let currentArtworkBlob = null;
   let audioDuration = 0;
   let cutStartTime = 0;
@@ -765,6 +766,8 @@ export function openYouTubeDownloadModal({ onSaved = null } = {}) {
     const waveformCard = container.querySelector("#yt-waveform-card");
     if (waveformCard) waveformCard.style.display = "block";
 
+    currentOriginalBuffer = arrayBuffer;
+
     // 1. Web Audio API でデコード
     const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     try {
@@ -995,14 +998,33 @@ export function openYouTubeDownloadModal({ onSaved = null } = {}) {
     }
 
     const bitrate = parseInt(bitrateSelect.value, 10) || 320;
-    const filename = `${artist} - ${title}.mp3`.replace(/[\\/:*?"<>|]/g, "_");
+
+    // カット・音量調整なしなら原本ストリームをそのまま保存し、再エンコード劣化を避ける
+    const sniffOriginalFormat = (buf) => {
+      if (!buf || buf.byteLength < 12) return null;
+      const b = new Uint8Array(buf, 0, 12);
+      const tag = String.fromCharCode(b[4], b[5], b[6], b[7]);
+      if (tag === "ftyp") return { format: "m4a", mimeType: "audio/mp4", ext: "m4a" };
+      if (String.fromCharCode(b[0], b[1], b[2], b[3]) === "OggS") return { format: "ogg", mimeType: "audio/ogg", ext: "ogg" };
+      if (String.fromCharCode(b[0], b[1], b[2]) === "ID3" || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0)) {
+        return { format: "mp3", mimeType: "audio/mpeg", ext: "mp3" };
+      }
+      return null;
+    };
+    const originalFormat = sniffOriginalFormat(currentOriginalBuffer);
+    const useOriginal = !!originalFormat
+      && cutStartTime <= 0.05
+      && cutEndTime >= audioDuration - 0.05;
+    const saveFormat = useOriginal ? originalFormat.format : "mp3";
+    const saveMimeType = useOriginal ? originalFormat.mimeType : "audio/mpeg";
+    const filename = `${artist} - ${title}.${useOriginal ? originalFormat.ext : "mp3"}`.replace(/[\\/:*?"<>|]/g, "_");
 
     cleanupPreview();
 
     // 進行状況表示
     stepEditor.style.display = "none";
     stepLoading.style.display = "block";
-    loadingStatus.textContent = `MP3 (${bitrate}kbps) にエンコード中…`;
+    loadingStatus.textContent = useOriginal ? "原本のまま保存中…" : `MP3 (${bitrate}kbps) にエンコード中…`;
     loadingBar.style.width = "0%";
 
     try {
@@ -1012,24 +1034,26 @@ export function openYouTubeDownloadModal({ onSaved = null } = {}) {
         artworkBuffer = await currentArtworkBlob.arrayBuffer();
       }
 
-      // 2. カット範囲の PCM を MP3 320kbps にエンコード (音量ノーマライズ適用)
-      const mp3Blob = sliceAndEncodeAudio(currentAudioBuffer, {
-        startTime: cutStartTime,
-        endTime: cutEndTime,
-        bitrate,
-        gain: currentCalculatedGain,
-        metadata: {
-          title,
-          artist,
-          album,
-          year: new Date().getFullYear(),
-          artworkBuffer,
-        },
-        onProgress: (pct) => {
-          loadingBar.style.width = `${Math.min(70, Math.round(pct * 0.7))}%`;
-          loadingStatus.textContent = `MP3 (${bitrate}kbps) にエンコード中… ${pct}%`;
-        },
-      });
+      // 2. 原本保存、またはカット範囲の PCM を MP3 にエンコード (音量ノーマライズ適用)
+      const mp3Blob = useOriginal
+        ? new Blob([currentOriginalBuffer], { type: saveMimeType })
+        : sliceAndEncodeAudio(currentAudioBuffer, {
+          startTime: cutStartTime,
+          endTime: cutEndTime,
+          bitrate,
+          gain: currentCalculatedGain,
+          metadata: {
+            title,
+            artist,
+            album,
+            year: new Date().getFullYear(),
+            artworkBuffer,
+          },
+          onProgress: (pct) => {
+            loadingBar.style.width = `${Math.min(70, Math.round(pct * 0.7))}%`;
+            loadingStatus.textContent = `MP3 (${bitrate}kbps) にエンコード中… ${pct}%`;
+          },
+        });
 
       // 端末ローカル保存 & ライブラリ追加 & 即時再生の共通ヘルパー
       async function saveToLocal({ downloadFile = false } = {}) {
@@ -1073,8 +1097,8 @@ export function openYouTubeDownloadModal({ onSaved = null } = {}) {
           albumArtist: artist,
           duration: candidate.duration,
           source: "local",
-          format: "mp3",
-          mimeType: "audio/mpeg",
+          format: saveFormat,
+          mimeType: saveMimeType,
           fileSize: mp3Blob.size,
           addedAt: duplicate ? (duplicate.addedAt || Date.now()) : Date.now(),
           userEdited: true,
@@ -1097,6 +1121,11 @@ export function openYouTubeDownloadModal({ onSaved = null } = {}) {
           newTrack.order = duplicate.order;
         }
 
+        if (useOriginal && currentCalculatedGain < 0.99) {
+          newTrack.normalized = true;
+          newTrack.normalizedType = "non-destructive";
+          newTrack.normalizedGainDb = 20 * Math.log10(currentCalculatedGain);
+        }
         await putTrack(newTrack, mp3Blob);
 
         if (typeof onSaved === "function") {
@@ -1160,7 +1189,7 @@ export function openYouTubeDownloadModal({ onSaved = null } = {}) {
         const uploaded = await uploadFileToDrive({
           name: filename,
           blob: mp3Blob,
-          mimeType: "audio/mpeg",
+          mimeType: saveMimeType,
           folderName: "MUSIC-PLAYER",
           onProgress: (pct) => {
             loadingBar.style.width = `${75 + Math.round(pct * 0.2)}%`;
@@ -1190,8 +1219,8 @@ export function openYouTubeDownloadModal({ onSaved = null } = {}) {
           albumArtist: artist,
           duration: candidate.duration,
           source: duplicate && duplicate.source === "local" ? "local" : "gdrive",
-          format: "mp3",
-          mimeType: "audio/mpeg",
+          format: saveFormat,
+          mimeType: saveMimeType,
           fileSize: mp3Blob.size,
           addedAt: duplicate ? (duplicate.addedAt || Date.now()) : Date.now(),
           userEdited: true,
@@ -1216,6 +1245,11 @@ export function openYouTubeDownloadModal({ onSaved = null } = {}) {
           newTrack.order = duplicate.order;
         }
 
+        if (useOriginal && currentCalculatedGain < 0.99) {
+          newTrack.normalized = true;
+          newTrack.normalizedType = "non-destructive";
+          newTrack.normalizedGainDb = 20 * Math.log10(currentCalculatedGain);
+        }
         await putTrack(newTrack, mp3Blob);
 
         loadingBar.style.width = "100%";
