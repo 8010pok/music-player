@@ -414,7 +414,13 @@ export async function mount(root) {
         else toast("再生可能な曲がありません", "info");
         return;
       }
-      const trackCard = e.target.closest(".home-track-card");
+      const playAll = e.target.closest("[data-home-play-all]");
+      if (playAll) {
+        const queue = homeSectionQueues[playAll.dataset.homePlayAll] || [];
+        if (queue.length > 0) setQueueAndPlay(queue, 0);
+        return;
+      }
+      const trackCard = e.target.closest(".home-track-card, .home-quick-card, .home-list-row");
       if (trackCard) {
         const queue = homeSectionQueues[trackCard.dataset.homeSection] || [];
         const idx = queue.findIndex((t) => t.id === trackCard.dataset.trackId);
@@ -1290,6 +1296,14 @@ function renderList(refs) {
 // ホームタブ: 再生履歴・追加日時からセクションを組み立てる（Aurallis Core の HOME 参考）
 let homeSectionQueues = {};
 
+function homeBadgeHtml(t) {
+  const hires = (t.sampleRate && t.sampleRate > 48000) || (t.bitDepth && t.bitDepth > 16);
+  if (hires) return `<span class="home-badge home-badge-hires">Hi-Res</span>`;
+  const fmt = String(t.format || "").toUpperCase();
+  if (fmt === "FLAC" || fmt === "WAV") return `<span class="home-badge">${fmt}</span>`;
+  return "";
+}
+
 function renderHome(refs) {
   if (!refs || !refs.homeSections) return;
   const playable = tracksCache.filter((t) => t.enabled !== false);
@@ -1306,7 +1320,7 @@ function renderHome(refs) {
     .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
   const recentPlayed = byLastPlayed.slice(0, 12);
   const frequent = playable.filter((t) => t.playCount > 0)
-    .sort((a, b) => (b.playCount - a.playCount) || (b.lastPlayedAt - a.lastPlayedAt)).slice(0, 12);
+    .sort((a, b) => (b.playCount - a.playCount) || (b.lastPlayedAt - a.lastPlayedAt)).slice(0, 9);
   const loved = playable.filter((t) => t.loved)
     .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 12);
   const rediscover = byLastPlayed.slice(-12).reverse();
@@ -1316,35 +1330,71 @@ function renderHome(refs) {
 
   homeSectionQueues = { recentPlayed, frequent, loved, rediscover };
 
-  const trackCard = (t, section) => {
+  const artImg = (t, cls) => {
     const artUrl = getArtworkUrl(t);
-    const art = artUrl
-      ? `<img class="home-track-art" src="${escapeAttr(artUrl)}" alt="" loading="lazy" decoding="async" data-img-fallback="placeholder" data-fallback-class="home-track-art home-track-placeholder" data-fallback-text="💿" />`
-      : `<div class="home-track-art home-track-placeholder">💿</div>`;
-    return `
-      <button type="button" class="home-track-card" data-home-section="${section}" data-track-id="${escapeAttr(t.id)}" aria-label="${escapeAttr(t.title)} - ${escapeAttr(t.artist)}">
-        ${art}
-        <span class="home-track-title">${escapeHtml(t.title || "無題")}</span>
-        <span class="home-track-artist">${escapeHtml(t.artist || "")}</span>
-      </button>`;
+    return artUrl
+      ? `<img class="${cls}" src="${escapeAttr(artUrl)}" alt="" loading="lazy" decoding="async" data-img-fallback="placeholder" data-fallback-class="${cls} home-art-placeholder" data-fallback-text="💿" />`
+      : `<div class="${cls} home-art-placeholder">💿</div>`;
   };
-  const trackSection = (title, list, section) => list.length === 0 ? "" : `
-    <section class="home-section">
+  const head = (title, section, playLabel) => `
+    <div class="home-section-head">
       <h3 class="home-section-title">${title}</h3>
-      <div class="home-scroll-row">${list.map((t) => trackCard(t, section)).join("")}</div>
+      ${section ? `<button type="button" class="home-play-all" data-home-play-all="${section}">▶ ${playLabel || "すべて再生"}</button>` : ""}
+    </div>`;
+
+  // クイック再開: 2列グリッドの横長カード
+  const quickSection = recentPlayed.length === 0 ? "" : `
+    <section class="home-section">
+      ${head("クイック再開")}
+      <div class="home-quick-grid">${recentPlayed.slice(0, 6).map((t) => `
+        <button type="button" class="home-quick-card" data-home-section="recentPlayed" data-track-id="${escapeAttr(t.id)}" aria-label="${escapeAttr(t.title)} - ${escapeAttr(t.artist)}">
+          ${artImg(t, "home-quick-art")}
+          <span class="home-quick-text">
+            <span class="home-quick-title">${escapeHtml(t.title || "無題")}</span>
+            <span class="home-quick-artist">${escapeHtml(t.artist || "")}</span>
+          </span>
+        </button>`).join("")}</div>
     </section>`;
+
+  // よく聴く曲: カード内のリスト行（再生回数・バッジ付き）
+  const frequentSection = frequent.length === 0 ? "" : `
+    <section class="home-section">
+      ${head("よく聴く曲", "frequent")}
+      <div class="home-list-card">${frequent.map((t) => `
+        <button type="button" class="home-list-row" data-home-section="frequent" data-track-id="${escapeAttr(t.id)}" aria-label="${escapeAttr(t.title)} - ${escapeAttr(t.artist)}">
+          ${artImg(t, "home-list-art")}
+          <span class="home-list-text">
+            <span class="home-list-title">${escapeHtml(t.title || "無題")}</span>
+            <span class="home-list-artist">${escapeHtml(t.artist || "")}</span>
+          </span>
+          <span class="home-list-meta">${homeBadgeHtml(t)}<span class="home-play-count">${t.playCount}回</span></span>
+        </button>`).join("")}</div>
+    </section>`;
+
+  // 大きめ正方形カードの横スクロール棚
+  const shelfSection = (title, list, section, playLabel) => list.length === 0 ? "" : `
+    <section class="home-section">
+      ${head(title, section, playLabel)}
+      <div class="home-scroll-row">${list.map((t) => `
+        <button type="button" class="home-track-card" data-home-section="${section}" data-track-id="${escapeAttr(t.id)}" aria-label="${escapeAttr(t.title)} - ${escapeAttr(t.artist)}">
+          <span class="home-track-art-wrap">${artImg(t, "home-track-art")}${homeBadgeHtml(t)}</span>
+          <span class="home-track-title">${escapeHtml(t.title || "無題")}</span>
+          <span class="home-track-artist">${escapeHtml(t.artist || "")}</span>
+        </button>`).join("")}</div>
+    </section>`;
+
   const albumSection = recentAlbums.length === 0 ? "" : `
     <section class="home-section">
-      <h3 class="home-section-title">最近追加したアルバム</h3>
+      ${head("最近追加したアルバム")}
       <div class="home-scroll-row home-album-row">${recentAlbums.map((a) => {
         const artUrl = a.artworkTrack ? getArtworkUrl(a.artworkTrack) : null;
-        const artImg = artUrl
+        const img = artUrl
           ? `<img class="album-card-art" src="${escapeAttr(artUrl)}" alt="${escapeAttr(a.title)}" loading="lazy" decoding="async" data-img-fallback="placeholder" data-fallback-class="album-card-art album-card-placeholder" data-fallback-text="💿" />`
           : `<div class="album-card-art album-card-placeholder">💿</div>`;
         return `
         <div class="album-card" data-key="${escapeAttr(a.key)}" role="button" tabindex="0" aria-label="${escapeAttr(a.title)} - ${escapeAttr(a.albumArtist)}">
           <div class="album-card-art-wrap">
-            ${artImg}
+            ${img}
             <button type="button" class="album-quick-play-btn" aria-label="「${escapeAttr(a.title)}」を再生" title="このアルバムを再生">▶</button>
           </div>
           <div class="album-card-info">
@@ -1357,12 +1407,12 @@ function renderHome(refs) {
     </section>`;
 
   refs.homeSections.innerHTML =
-    trackSection("最近聴いた曲", recentPlayed, "recentPlayed") +
-    trackSection("よく聴く曲", frequent, "frequent") +
+    quickSection +
+    frequentSection +
+    shelfSection("お気に入り", loved, "loved", "ミックスを再生") +
     albumSection +
-    trackSection("お気に入り", loved, "loved") +
     (rediscover.length > 0 && byLastPlayed.length > 12
-      ? trackSection("久しぶりにどう？", rediscover, "rediscover") : "");
+      ? shelfSection("久しぶりにどう？", rediscover, "rediscover") : "");
 }
 
 function renderAlbums(refs) {
