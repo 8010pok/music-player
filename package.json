@@ -1,6 +1,6 @@
 {
   "name": "music-player",
-  "version": "1.17.32",
+  "version": "1.17.33",
   "private": true,
   "type": "module",
   "scripts": {
