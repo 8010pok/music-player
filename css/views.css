@@ -5987,13 +5987,11 @@
   font-size: 13px;
   font-weight: 700;
   color: var(--fg);
-  background: var(--bg-card);
+  background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 999px;
   padding: 7px 14px;
   cursor: pointer;
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
 }
 .home-play-all:active {
   transform: scale(0.97);
@@ -6011,13 +6009,11 @@
   font: inherit;
   color: inherit;
   text-align: left;
-  background: var(--bg-card);
+  background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 8px;
   cursor: pointer;
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
 }
 .home-quick-card:active, .home-list-row:active {
   transform: scale(0.985);
@@ -6051,12 +6047,10 @@
   text-overflow: ellipsis;
 }
 .home-list-card {
-  background: var(--bg-card);
+  background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 16px;
   padding: 6px;
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
 }
 .home-list-row {
   display: flex;
@@ -6171,4 +6165,13 @@
 }
 .home-album-row .album-card {
   flex: 0 0 148px;
+}
+
+.home-page {
+  padding: 8px 16px 24px;
+}
+.home-page-title {
+  font-size: 24px;
+  font-weight: 800;
+  margin: 12px 0 4px;
 }

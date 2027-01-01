@@ -44,7 +44,7 @@ async function loadView(name) {
     case "playlists":    return import("./ui/view-playlists.js");
     case "playlist":     return import("./ui/view-playlist.js");
     case "playlist-add": return import("./ui/view-playlist-add.js");
-    case "stats":        return import("./ui/view-stats.js");
+    case "home":         return import("./ui/view-home.js");
     case "settings":     return import("./ui/view-settings.js");
   }
 }
@@ -63,11 +63,7 @@ async function chooseInitialRoute() {
   const isStandalone = window.matchMedia("(display-mode: standalone)").matches
                        || window.navigator.standalone === true;
   if (!isStandalone) return "welcome";
-  try {
-    return "library";
-  } catch {
-    return "library";
-  }
+  return "home";
 }
 
 async function main() {
@@ -325,9 +321,13 @@ async function main() {
     const m = await loadView("playlist-add");
     return m.mount(root);
   });
-  register("stats", async (root) => {
-    const m = await loadView("stats");
+  register("home", async (root) => {
+    const m = await loadView("home");
     return m.mount(root);
+  });
+  register("stats", async () => {
+    // 統計画面は廃止。古いリンクはホームへ
+    go("home", {}, { replace: true });
   });
   register("settings", async (root) => {
     const m = await loadView("settings");
@@ -343,7 +343,7 @@ async function main() {
     ? (fn) => requestIdleCallback(fn, { timeout: 2500 })
     : (fn) => setTimeout(fn, 600);
   scheduleIdle(() => {
-    ["library", "artist", "album", "player", "playlists"].forEach((viewName) => {
+    ["home", "library", "artist", "album", "player", "playlists"].forEach((viewName) => {
       if (viewName !== initial) {
         loadView(viewName).catch(() => {});
       }

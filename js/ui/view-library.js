@@ -50,13 +50,13 @@ let isSelectMode = false;
 let selectedTrackIds = new Set();
 
 // ライブラリタブ状態: "artists" | "albums" | "tracks" (デフォルト: アーティスト)
-let activeTab = "home";
+let activeTab = "artists";
 let albumFilterText = "";
 let albumSortKey = "title-asc";
 let artistFilterText = "";
 let artistSortKey = "name-asc";
 // タブごとのスクロール位置を独立記憶
-let tabScrollPositions = { home: 0, artists: 0, albums: 0, tracks: 0 };
+let tabScrollPositions = { artists: 0, albums: 0, tracks: 0 };
 
 const LIB_ADD_COLLAPSED_KEY = "music_player_lib_add_collapsed";
 const SEARCH_HISTORY_KEY = "music_player_search_history";
@@ -145,16 +145,16 @@ export async function mount(root) {
   // URL クエリまたはスタック状態または保存状態からタブ復元 (デフォルト: artists)
   const tabMatch = location.hash.match(/\btab=([a-z]+)/);
   const savedState = getCurrentState();
-  if (tabMatch && ["home", "tracks", "albums", "artists"].includes(tabMatch[1])) {
+  if (tabMatch && ["tracks", "albums", "artists"].includes(tabMatch[1])) {
     activeTab = tabMatch[1];
-  } else if (savedState && ["home", "tracks", "albums", "artists"].includes(savedState.activeTab)) {
+  } else if (savedState && ["tracks", "albums", "artists"].includes(savedState.activeTab)) {
     activeTab = savedState.activeTab;
   } else {
     const last = getLastView();
-    if (last && ["home", "tracks", "albums", "artists"].includes(last.tab)) {
+    if (last && ["tracks", "albums", "artists"].includes(last.tab)) {
       activeTab = last.tab;
     } else {
-      activeTab = "home";
+      activeTab = "artists";
     }
   }
 
@@ -358,7 +358,6 @@ export async function mount(root) {
         b.classList.toggle("is-active", isAct);
         b.setAttribute("aria-selected", isAct ? "true" : "false");
       });
-      if (refs.panelHome) refs.panelHome.hidden = activeTab !== "home";
       if (refs.panelTracks) refs.panelTracks.hidden = activeTab !== "tracks";
       if (refs.panelAlbums) refs.panelAlbums.hidden = activeTab !== "albums";
       if (refs.panelArtists) refs.panelArtists.hidden = activeTab !== "artists";
@@ -368,10 +367,7 @@ export async function mount(root) {
         history.replaceState(null, "", newHash);
       }
 
-      if (activeTab === "home" && dirtyTabs.home) {
-        renderHome(refs);
-        dirtyTabs.home = false;
-      } else if (activeTab === "artists" && dirtyTabs.artists) {
+      if (activeTab === "artists" && dirtyTabs.artists) {
         renderArtists(refs);
         dirtyTabs.artists = false;
       } else if (activeTab === "albums" && dirtyTabs.albums) {
@@ -400,41 +396,6 @@ export async function mount(root) {
       });
     });
   });
-
-  // ホームタブのカードクリック（曲カード=そのセクションをキューに再生、アルバム=詳細へ）
-  if (refs.homeSections) {
-    refs.homeSections.addEventListener("click", (e) => {
-      const quickPlay = e.target.closest(".album-quick-play-btn");
-      if (quickPlay) {
-        e.stopPropagation();
-        const key = quickPlay.closest(".album-card")?.dataset?.key;
-        const alb = key && cachedAlbumsGroup ? cachedAlbumsGroup.find((a) => a.key === key) : null;
-        const playable = (alb?.tracks || []).filter((t) => t.enabled !== false);
-        if (playable.length > 0) setQueueAndPlay(playable, 0);
-        else toast("再生可能な曲がありません", "info");
-        return;
-      }
-      const playAll = e.target.closest("[data-home-play-all]");
-      if (playAll) {
-        const queue = homeSectionQueues[playAll.dataset.homePlayAll] || [];
-        if (queue.length > 0) setQueueAndPlay(queue, 0);
-        return;
-      }
-      const trackCard = e.target.closest(".home-track-card, .home-quick-card, .home-list-row");
-      if (trackCard) {
-        const queue = homeSectionQueues[trackCard.dataset.homeSection] || [];
-        const idx = queue.findIndex((t) => t.id === trackCard.dataset.trackId);
-        if (idx >= 0) setQueueAndPlay(queue, idx);
-        return;
-      }
-      const albumCard = e.target.closest(".album-card");
-      if (albumCard && albumCard.dataset.key) {
-        tabScrollPositions.home = readWindowScrollY();
-        persistLibraryState();
-        go("album", { key: albumCard.dataset.key });
-      }
-    });
-  }
 
   // アルバム検索 & ソート & カードクリック（クイック再生ボタン対応）
   if (refs.albumSearch) {
@@ -1014,15 +975,9 @@ function render() {
 
       <!-- Apple Music スタイル ライブラリタブ (スティッキー固定対応) -->
       <div class="library-tabs-bar is-sticky-tabs" role="tablist" aria-label="ライブラリ表示切替">
-        <button class="library-tab-btn ${activeTab === "home" ? "is-active" : ""}" data-tab="home" role="tab" aria-selected="${activeTab === "home" ? "true" : "false"}" aria-controls="panel-home">ホーム</button>
         <button class="library-tab-btn ${activeTab === "artists" ? "is-active" : ""}" data-tab="artists" role="tab" aria-selected="${activeTab === "artists" ? "true" : "false"}" aria-controls="panel-artists">アーティスト</button>
         <button class="library-tab-btn ${activeTab === "albums" ? "is-active" : ""}" data-tab="albums" role="tab" aria-selected="${activeTab === "albums" ? "true" : "false"}" aria-controls="panel-albums">アルバム</button>
         <button class="library-tab-btn ${activeTab === "tracks" ? "is-active" : ""}" data-tab="tracks" role="tab" aria-selected="${activeTab === "tracks" ? "true" : "false"}" aria-controls="panel-tracks">曲</button>
-      </div>
-
-      <!-- タブ 0: ホーム -->
-      <div class="library-tab-panel" id="panel-home" role="tabpanel" ${activeTab !== "home" ? "hidden" : ""}>
-        <div id="home-sections"></div>
       </div>
 
       <!-- タブ 1: アーティスト (メイン画面) -->
@@ -1136,8 +1091,6 @@ function collectRefs(root) {
   return {
     npBanner: root.querySelector("#np-banner"),
     tabBtns: Array.from(root.querySelectorAll(".library-tab-btn")),
-    panelHome: root.querySelector("#panel-home"),
-    homeSections: root.querySelector("#home-sections"),
     panelTracks: root.querySelector("#panel-tracks"),
     panelAlbums: root.querySelector("#panel-albums"),
     panelArtists: root.querySelector("#panel-artists"),
@@ -1193,13 +1146,12 @@ function collectRefs(root) {
 }
 
 // タブごとの再描画必要フラグ（Lazy Rendering 用）
-const dirtyTabs = { home: true, tracks: true, albums: true, artists: true };
+const dirtyTabs = { tracks: true, albums: true, artists: true };
 let cachedAlbumsGroup = null;
 let cachedArtistsGroup = null;
 
 async function reloadTracks(refs) {
   tracksCache = await getAllTracksCached();
-  dirtyTabs.home = true;
   dirtyTabs.tracks = true;
   dirtyTabs.albums = true;
   dirtyTabs.artists = true;
@@ -1210,10 +1162,7 @@ async function reloadTracks(refs) {
 
 function renderActiveTab(refs) {
   if (!refs) return;
-  if (activeTab === "home") {
-    renderHome(refs);
-    dirtyTabs.home = false;
-  } else if (activeTab === "artists") {
+  if (activeTab === "artists") {
     renderArtists(refs);
     dirtyTabs.artists = false;
   } else if (activeTab === "albums") {
@@ -1291,128 +1240,6 @@ function renderList(refs) {
     const ids = list.slice(0, 5).map((t) => t.id);
     setTimeout(() => prewarmTracks(ids), 160);
   }
-}
-
-// ホームタブ: 再生履歴・追加日時からセクションを組み立てる（Aurallis Core の HOME 参考）
-let homeSectionQueues = {};
-
-function homeBadgeHtml(t) {
-  const hires = (t.sampleRate && t.sampleRate > 48000) || (t.bitDepth && t.bitDepth > 16);
-  if (hires) return `<span class="home-badge home-badge-hires">Hi-Res</span>`;
-  const fmt = String(t.format || "").toUpperCase();
-  if (fmt === "FLAC" || fmt === "WAV") return `<span class="home-badge">${fmt}</span>`;
-  return "";
-}
-
-function renderHome(refs) {
-  if (!refs || !refs.homeSections) return;
-  const playable = tracksCache.filter((t) => t.enabled !== false);
-  if (playable.length === 0) {
-    refs.homeSections.innerHTML = `<div class="empty-state">ライブラリに曲がありません。上のボタンから音源を追加してください。</div>`;
-    homeSectionQueues = {};
-    return;
-  }
-  if (!cachedAlbumsGroup) {
-    cachedAlbumsGroup = getCachedAlbums(tracksCache, getLibraryCacheVersion());
-  }
-
-  const byLastPlayed = playable.filter((t) => t.lastPlayedAt > 0)
-    .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
-  const recentPlayed = byLastPlayed.slice(0, 12);
-  const frequent = playable.filter((t) => t.playCount > 0)
-    .sort((a, b) => (b.playCount - a.playCount) || (b.lastPlayedAt - a.lastPlayedAt)).slice(0, 9);
-  const loved = playable.filter((t) => t.loved)
-    .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 12);
-  const rediscover = byLastPlayed.slice(-12).reverse();
-  const recentAlbums = cachedAlbumsGroup.slice()
-    .sort((a, b) => Math.max(0, ...b.tracks.map((t) => t.addedAt || 0)) - Math.max(0, ...a.tracks.map((t) => t.addedAt || 0)))
-    .slice(0, 12);
-
-  homeSectionQueues = { recentPlayed, frequent, loved, rediscover };
-
-  const artImg = (t, cls) => {
-    const artUrl = getArtworkUrl(t);
-    return artUrl
-      ? `<img class="${cls}" src="${escapeAttr(artUrl)}" alt="" loading="lazy" decoding="async" data-img-fallback="placeholder" data-fallback-class="${cls} home-art-placeholder" data-fallback-text="💿" />`
-      : `<div class="${cls} home-art-placeholder">💿</div>`;
-  };
-  const head = (title, section, playLabel) => `
-    <div class="home-section-head">
-      <h3 class="home-section-title">${title}</h3>
-      ${section ? `<button type="button" class="home-play-all" data-home-play-all="${section}">▶ ${playLabel || "すべて再生"}</button>` : ""}
-    </div>`;
-
-  // クイック再開: 2列グリッドの横長カード
-  const quickSection = recentPlayed.length === 0 ? "" : `
-    <section class="home-section">
-      ${head("クイック再開")}
-      <div class="home-quick-grid">${recentPlayed.slice(0, 6).map((t) => `
-        <button type="button" class="home-quick-card" data-home-section="recentPlayed" data-track-id="${escapeAttr(t.id)}" aria-label="${escapeAttr(t.title)} - ${escapeAttr(t.artist)}">
-          ${artImg(t, "home-quick-art")}
-          <span class="home-quick-text">
-            <span class="home-quick-title">${escapeHtml(t.title || "無題")}</span>
-            <span class="home-quick-artist">${escapeHtml(t.artist || "")}</span>
-          </span>
-        </button>`).join("")}</div>
-    </section>`;
-
-  // よく聴く曲: カード内のリスト行（再生回数・バッジ付き）
-  const frequentSection = frequent.length === 0 ? "" : `
-    <section class="home-section">
-      ${head("よく聴く曲", "frequent")}
-      <div class="home-list-card">${frequent.map((t) => `
-        <button type="button" class="home-list-row" data-home-section="frequent" data-track-id="${escapeAttr(t.id)}" aria-label="${escapeAttr(t.title)} - ${escapeAttr(t.artist)}">
-          ${artImg(t, "home-list-art")}
-          <span class="home-list-text">
-            <span class="home-list-title">${escapeHtml(t.title || "無題")}</span>
-            <span class="home-list-artist">${escapeHtml(t.artist || "")}</span>
-          </span>
-          <span class="home-list-meta">${homeBadgeHtml(t)}<span class="home-play-count">${t.playCount}回</span></span>
-        </button>`).join("")}</div>
-    </section>`;
-
-  // 大きめ正方形カードの横スクロール棚
-  const shelfSection = (title, list, section, playLabel) => list.length === 0 ? "" : `
-    <section class="home-section">
-      ${head(title, section, playLabel)}
-      <div class="home-scroll-row">${list.map((t) => `
-        <button type="button" class="home-track-card" data-home-section="${section}" data-track-id="${escapeAttr(t.id)}" aria-label="${escapeAttr(t.title)} - ${escapeAttr(t.artist)}">
-          <span class="home-track-art-wrap">${artImg(t, "home-track-art")}${homeBadgeHtml(t)}</span>
-          <span class="home-track-title">${escapeHtml(t.title || "無題")}</span>
-          <span class="home-track-artist">${escapeHtml(t.artist || "")}</span>
-        </button>`).join("")}</div>
-    </section>`;
-
-  const albumSection = recentAlbums.length === 0 ? "" : `
-    <section class="home-section">
-      ${head("最近追加したアルバム")}
-      <div class="home-scroll-row home-album-row">${recentAlbums.map((a) => {
-        const artUrl = a.artworkTrack ? getArtworkUrl(a.artworkTrack) : null;
-        const img = artUrl
-          ? `<img class="album-card-art" src="${escapeAttr(artUrl)}" alt="${escapeAttr(a.title)}" loading="lazy" decoding="async" data-img-fallback="placeholder" data-fallback-class="album-card-art album-card-placeholder" data-fallback-text="💿" />`
-          : `<div class="album-card-art album-card-placeholder">💿</div>`;
-        return `
-        <div class="album-card" data-key="${escapeAttr(a.key)}" role="button" tabindex="0" aria-label="${escapeAttr(a.title)} - ${escapeAttr(a.albumArtist)}">
-          <div class="album-card-art-wrap">
-            ${img}
-            <button type="button" class="album-quick-play-btn" aria-label="「${escapeAttr(a.title)}」を再生" title="このアルバムを再生">▶</button>
-          </div>
-          <div class="album-card-info">
-            <div class="album-card-title" title="${escapeAttr(a.title)}">${escapeHtml(a.title)}</div>
-            <div class="album-card-artist" title="${escapeAttr(a.albumArtist)}">${escapeHtml(a.albumArtist)}</div>
-            <div class="album-card-meta">${a.trackCount}曲</div>
-          </div>
-        </div>`;
-      }).join("")}</div>
-    </section>`;
-
-  refs.homeSections.innerHTML =
-    quickSection +
-    frequentSection +
-    shelfSection("お気に入り", loved, "loved", "ミックスを再生") +
-    albumSection +
-    (rediscover.length > 0 && byLastPlayed.length > 12
-      ? shelfSection("久しぶりにどう？", rediscover, "rediscover") : "");
 }
 
 function renderAlbums(refs) {
