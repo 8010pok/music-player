@@ -5964,20 +5964,151 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-/* ===== ホームタブ ===== */
+
 .home-section {
-  margin: 18px 0 6px;
+  margin: 22px 0 8px;
+}
+.home-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
 }
 .home-section-title {
-  font-size: 16px;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  margin: 0;
+}
+.home-play-all {
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 13px;
   font-weight: 700;
-  margin: 0 0 10px;
+  color: var(--fg);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 7px 14px;
+  cursor: pointer;
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+.home-play-all:active {
+  transform: scale(0.97);
+}
+.home-quick-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.home-quick-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 8px;
+  cursor: pointer;
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+.home-quick-card:active, .home-list-row:active {
+  transform: scale(0.985);
+}
+.home-quick-art {
+  flex: 0 0 52px;
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 9px;
+  background: var(--bg-elev-2);
+}
+.home-quick-text, .home-list-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.home-quick-title, .home-list-title {
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.home-quick-artist, .home-list-artist {
+  font-size: 12px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.home-list-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 6px;
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+.home-list-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 12px;
+  padding: 8px;
+  cursor: pointer;
+}
+.home-list-art {
+  flex: 0 0 52px;
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 9px;
+  background: var(--bg-elev-2);
+}
+.home-list-text {
+  flex: 1;
+}
+.home-list-meta {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.home-play-count {
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.home-badge {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #b8860b;
+  border: 1px solid rgba(217, 164, 65, 0.65);
+  background: rgba(217, 164, 65, 0.12);
+  border-radius: 6px;
+  padding: 2px 6px;
 }
 .home-scroll-row {
   display: flex;
-  gap: 12px;
+  gap: 14px;
   overflow-x: auto;
-  padding: 2px 2px 10px;
+  padding: 2px 2px 12px;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
 }
@@ -5985,10 +6116,10 @@
   display: none;
 }
 .home-track-card {
-  flex: 0 0 120px;
+  flex: 0 0 148px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   background: none;
   border: none;
   padding: 0;
@@ -5997,23 +6128,34 @@
   color: inherit;
   font: inherit;
 }
+.home-track-art-wrap {
+  position: relative;
+  display: block;
+}
+.home-track-art-wrap .home-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  background: rgba(255, 252, 245, 0.92);
+}
 .home-track-art {
-  width: 120px;
-  height: 120px;
+  width: 148px;
+  height: 148px;
   object-fit: cover;
-  border-radius: 10px;
+  border-radius: 14px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
 }
-.home-track-placeholder {
+.home-art-placeholder {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 36px;
+  font-size: 32px;
 }
 .home-track-title {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 700;
   line-height: 1.3;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -6028,5 +6170,5 @@
   text-overflow: ellipsis;
 }
 .home-album-row .album-card {
-  flex: 0 0 140px;
+  flex: 0 0 148px;
 }
