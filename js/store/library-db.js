@@ -649,10 +649,14 @@ function getMaxMemoryBlobCache() {
   return isAppleTouchDevice() ? 3 : 10;
 }
 
+function isRamAllocatedBlob(b) {
+  return Boolean(b && (b._detachedInMemory || b._inMemoryFetch));
+}
+
 function getMemoryBlobTotalBytes() {
   let total = 0;
   for (const b of _memoryBlobCache.values()) {
-    if (b && b._detachedInMemory && typeof b.size === "number" && isFinite(b.size)) {
+    if (isRamAllocatedBlob(b) && typeof b.size === "number" && isFinite(b.size)) {
       total += b.size;
     }
   }
@@ -666,16 +670,16 @@ export function putMemoryBlob(id, blob) {
   if (_memoryBlobCache.has(id)) {
     _memoryBlobCache.delete(id);
   }
-  // iPhone/iPad では RAM 展開済み (_detachedInMemory) の 24MB 超 Blob を常駐させない
+  // iPhone/iPad では RAM 展開済み (_detachedInMemory / _inMemoryFetch) の 24MB 超 Blob を常駐させない
   // （ゼロコピーのファイルバック Blob / _headerVerified は JS ヒープを消費しないためキャッシュ可）
-  if (apple && blob._detachedInMemory && typeof blob.size === "number" && blob.size > MAX_APPLE_SINGLE_BLOB_BYTES) {
+  if (apple && isRamAllocatedBlob(blob) && typeof blob.size === "number" && blob.size > MAX_APPLE_SINGLE_BLOB_BYTES) {
     return;
   }
   while (_memoryBlobCache.size >= maxEntries) {
     const oldestKey = _memoryBlobCache.keys().next().value;
     _memoryBlobCache.delete(oldestKey);
   }
-  if (apple && blob._detachedInMemory && typeof blob.size === "number") {
+  if (apple && isRamAllocatedBlob(blob) && typeof blob.size === "number") {
     while (_memoryBlobCache.size > 0 && getMemoryBlobTotalBytes() + blob.size > MAX_APPLE_TOTAL_BLOB_BYTES) {
       const oldestKey = _memoryBlobCache.keys().next().value;
       _memoryBlobCache.delete(oldestKey);
@@ -742,9 +746,9 @@ export function warmCachedBlobKeySet() {
 /**
  * トラック本体（Blob）取得
  * @param {string} id
- * @param {{ signal?: AbortSignal|null }} [opts]
+ * @param {{ signal?: AbortSignal|null, skipMemoryCache?: boolean }} [opts]
  */
-export async function getBlob(id, { signal = null } = {}) {
+export async function getBlob(id, { signal = null, skipMemoryCache = false } = {}) {
   const mem = getMemoryBlob(id);
   if (mem) {
     ensureTrackMetadataInBackground(id, mem);
@@ -771,7 +775,7 @@ export async function getBlob(id, { signal = null } = {}) {
       await deleteCachedBlob(id).catch(() => {});
     } else {
       _markBlobKeyPresent(id);
-      putMemoryBlob(id, row.blob);
+      if (!skipMemoryCache) putMemoryBlob(id, row.blob);
       ensureTrackMetadataInBackground(id, row.blob);
       return row.blob;
     }
@@ -784,7 +788,10 @@ export async function getBlob(id, { signal = null } = {}) {
       const { fetchDriveAudioBlob } = await import("../gdrive/drive-service.js");
       const blob = await fetchDriveAudioBlob(driveFileId, { signal });
       if (blob) {
-        putMemoryBlob(id, blob);
+        try { blob._inMemoryFetch = true; } catch {}
+        if (!skipMemoryCache) {
+          putMemoryBlob(id, blob);
+        }
         let shouldCache = true;
         try {
           const pub = getPublic();
@@ -912,7 +919,9 @@ export function cacheDriveTrackInBackground(id, { signal = null } = {}) {
       const already = await hasCachedBlob(id);
       if (already) return;
       if (signal?.aborted) return;
-      await getBlob(id, { signal });
+      // 裏キャッシュはディスク (IndexedDB) への永続化のみ行い、RAM キャッシュへ二重保持しない
+      // （iPhone/iPad で 38MB+ FLAC 再生中に RAM 合計が上限を超えて OOM クラッシュするのを防止）
+      await getBlob(id, { signal, skipMemoryCache: true });
     } catch (e) {
       if (e?.name !== "AbortError" && !signal?.aborted) {
         console.warn("[library-db] バックグラウンドDriveキャッシュスキップ:", id, e);

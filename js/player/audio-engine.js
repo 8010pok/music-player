@@ -725,12 +725,22 @@ export function generatePlaybackDiagnostics(session, track, error, extra = {}) {
  */
 export function showDiagnosticsModal(diag) {
   if (typeof document === "undefined") return;
-  const diagStr = typeof diag === "string" ? diag : JSON.stringify(diag, null, 2);
+  let diagStr = "";
+  try {
+    diagStr = typeof diag === "string" ? diag : JSON.stringify(diag, null, 2);
+  } catch (e) {
+    diagStr = `{"error":"diagnostics_serialize_failed","message":${JSON.stringify(String(e?.message || e))}}`;
+  }
+  if (diagStr.length > 32768) {
+    diagStr = diagStr.slice(0, 32768) + "\n... (truncated)";
+  }
 
   // まずクリップボードへの書き込みを試行
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-    navigator.clipboard.writeText(diagStr).catch(() => {});
-  }
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(diagStr).catch(() => {});
+    }
+  } catch {}
 
   const wrap = document.createElement("div");
   wrap.style.display = "flex";
@@ -6672,7 +6682,7 @@ function onTimeUpdate() {
   }
 }
 
-const MAX_PREMATURE_END_RETRIES = 2;
+const MAX_PREMATURE_END_RETRIES = 3;
 
 /**
  * 曲の途中でストリーミング切断や iPadOS / iOS WebKit の異常 EOF により

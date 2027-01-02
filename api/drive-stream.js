@@ -14,7 +14,39 @@
 
 export const config = {
   runtime: "edge",
+  regions: ["hnd1"],
 };
+
+// CoreMedia は 1 曲の再生で bytes=0-1 → bytes=0-N → シーク位置 と複数回 Range 要求を送る。
+// 同一インスタンス内で Google Drive 302 リダイレクト先 CDN URL を短期キャッシュ (25秒 TTL) し、
+// 2 回目以降の Range リクエストで googleapis.com 往復を省略して初動レイテンシを短縮する。
+const REDIRECT_CACHE_TTL_MS = 25000;
+const REDIRECT_CACHE_MAX = 64;
+const _redirectUrlCache = new Map(); // cacheKey -> { url, expiresAt, isCdn }
+
+function makeRedirectCacheKey(token, fileId) {
+  const tail = token.length > 16 ? token.slice(-16) : token;
+  return `${fileId}:${token.length}:${tail}`;
+}
+
+function getCachedRedirectTarget(key) {
+  const entry = _redirectUrlCache.get(key);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAt) {
+    _redirectUrlCache.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+function setCachedRedirectTarget(key, url, isCdn) {
+  if (_redirectUrlCache.has(key)) _redirectUrlCache.delete(key);
+  _redirectUrlCache.set(key, { url, isCdn, expiresAt: Date.now() + REDIRECT_CACHE_TTL_MS });
+  while (_redirectUrlCache.size > REDIRECT_CACHE_MAX) {
+    const oldest = _redirectUrlCache.keys().next().value;
+    if (oldest !== undefined) _redirectUrlCache.delete(oldest);
+  }
+}
 
 function parseCookies(cookieHeader) {
   const cookies = {};
@@ -237,11 +269,19 @@ export default async function handler(req) {
   }
 
   try {
-    let currentUrl = driveUrl;
-    let currentHeaders = { ...initialHeaders };
+    const redirectCacheKey = makeRedirectCacheKey(token, fileId);
+    const cachedRedirect = getCachedRedirectTarget(redirectCacheKey);
+    let usedCachedRedirect = Boolean(cachedRedirect && cachedRedirect.url);
+    let currentUrl = usedCachedRedirect ? cachedRedirect.url : driveUrl;
+    let currentHeaders = usedCachedRedirect
+      ? {
+          ...(clientRange ? { Range: clientRange } : {}),
+          ...(!cachedRedirect.isCdn ? { Authorization: `Bearer ${token}` } : {}),
+        }
+      : { ...initialHeaders };
     let redirectCount = 0;
     const MAX_REDIRECTS = 3;
-    const visitedUrls = new Set([driveUrl]);
+    const visitedUrls = new Set([currentUrl]);
     let remoteRes = null;
     let activeAbortCleanup = null;
     const detachClientAbort = () => {
@@ -283,6 +323,20 @@ export default async function handler(req) {
         throw fetchErr;
       } finally {
         if (fetchTimer) clearTimeout(fetchTimer);
+      }
+
+      // キャッシュ済み CDN URL が失効していた場合はキャッシュ破棄して正規 googleapis.com へフォールバック
+      if (usedCachedRedirect && [401, 403, 404, 410].includes(remoteRes.status)) {
+        detachClientAbort();
+        try { remoteRes.body?.cancel?.().catch(() => {}); } catch {}
+        _redirectUrlCache.delete(redirectCacheKey);
+        usedCachedRedirect = false;
+        currentUrl = driveUrl;
+        currentHeaders = { ...initialHeaders };
+        visitedUrls.clear();
+        visitedUrls.add(driveUrl);
+        redirectCount = 0;
+        continue;
       }
 
       // リダイレクト (301, 302, 303, 307, 308) の場合、Vercel 内部で安全に追従
@@ -362,6 +416,7 @@ export default async function handler(req) {
           currentHeaders["Authorization"] = `Bearer ${token}`;
         }
 
+        setCachedRedirectTarget(redirectCacheKey, currentUrl, isCdnOrDifferentHost);
         redirectCount++;
         continue;
       }

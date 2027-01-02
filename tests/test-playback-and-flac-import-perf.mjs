@@ -176,4 +176,19 @@ test("isPlaybackTelemetryOnlyMutation: playCount/lastPlayedAt/duration のみは
   strictEqual(isPlaybackTelemetryOnlyMutation("track:delete", { id: "t1" }), false);
 });
 
+test("v1.17.39: iOS巨大FLAC OOM防止・Drive中継東京エッジ/リダイレクトキャッシュ・診断モーダル保護", () => {
+  const dbSrc = readRepo("js/store/library-db.js");
+  ok(dbSrc.includes("blob._inMemoryFetch = true"), "fetchDriveAudioBlob 産 RAM Blob に _inMemoryFetch が付与される");
+  ok(dbSrc.includes("isRamAllocatedBlob"), "putMemoryBlob が _inMemoryFetch を RAM 上限判定に含める");
+  ok(dbSrc.includes("getBlob(id, { signal, skipMemoryCache: true })"), "バックグラウンドキャッシュは RAM に二重常駐させない");
+
+  const apiSrc = readRepo("api/drive-stream.js");
+  ok(apiSrc.includes('regions: ["hnd1"]'), "drive-stream.js が東京エッジ (hnd1) 優先で設定されている");
+  ok(apiSrc.includes("_redirectUrlCache") && apiSrc.includes("setCachedRedirectTarget"), "2回目以降 Range 用の短期リダイレクト先キャッシュがある");
+
+  const aeSrc = readRepo("js/player/audio-engine.js");
+  ok(aeSrc.includes("const MAX_PREMATURE_END_RETRIES = 3;"), "途中切断自動復帰上限が3回に強化されている");
+  ok(aeSrc.includes("diagnostics_serialize_failed"), "showDiagnosticsModal に安全なシリアライズ保護がある");
+});
+
 console.log(`\n全 ${passed} テスト合格 ✓`);
