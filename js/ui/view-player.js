@@ -2219,7 +2219,7 @@ function updateUI(refs, s) {
   // is-playing クラスで再生/一時停止アイコン(SVG)を CSS 側で出し分ける
   refs.playBtn.classList.toggle("is-playing", !!s.isPlaying && !isLoading);
   // aria-label も状態に追従させる (アイコンだけだとスクリーンリーダーに伝わらない)
-  refs.playBtn.setAttribute("aria-label", isLoading ? "読み込み中" : s.isPlaying ? "一時停止" : "再生");
+  refs.playBtn.setAttribute("aria-label", isLoading ? "一時停止（読み込み中止）" : s.isPlaying ? "一時停止" : "再生");
 
   // 再生中/停止中でアートワークの拡大/縮小スプリング演出
   if (refs.artWrap) {

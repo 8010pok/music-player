@@ -198,7 +198,7 @@ export function initMiniPlayer() {
       lastPlayStateSig = playStateSig;
       playBtn.classList.toggle("is-loading", isLoading);
       playBtn.classList.toggle("is-playing", !!s.isPlaying && !isLoading);
-      playBtn.setAttribute("aria-label", isLoading ? "読み込み中" : s.isPlaying ? "一時停止" : "再生");
+      playBtn.setAttribute("aria-label", isLoading ? "一時停止（読み込み中止）" : s.isPlaying ? "一時停止" : "再生");
     }
 
     const dur = s.duration || track.duration || 0;

@@ -5106,9 +5106,11 @@ export async function executePlay(options = {}) {
  */
 export async function togglePlay() {
   const curEl = getAudioElement();
+  const s = appState.get();
   const isPlayingRealAudio = Boolean(curEl && !curEl.paused && !isAudioElementPlayingSilentPrimer(curEl));
-  const uiShowsPlaying = Boolean(appState.get().isPlaying);
-  if (isPlayingRealAudio && uiShowsPlaying) {
+  const uiShowsPlaying = Boolean(s.isPlaying);
+  const isLoading = Boolean(s.playbackStatus === "loading" && s.loadingTrackId && !state.userPausedExplicitly);
+  if ((isPlayingRealAudio && uiShowsPlaying) || isLoading) {
     executePause();
   } else {
     // UI は「一時停止/再生待ち」表示なのに要素だけ !paused で詰まっている場合は解除してから再開する

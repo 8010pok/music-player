@@ -550,11 +550,13 @@
 .player-view .player-controls .icon-btn.big .ic { width: 30px; height: 30px; }
 .player-view .player-secondary .icon-btn .ic { width: 24px; height: 24px; }
 
-/* 再生 / 一時停止 アイコンの出し分け(is-playing) */
+/* 再生 / 一時停止 アイコンの出し分け(is-playing / is-loading 中も即座に || を表示) */
 .player-view #btn-play .ic-pause { display: none; }
-.player-view #btn-play.is-playing .ic-play { display: none; }
-.player-view #btn-play.is-playing .ic-pause { display: block; }
-.player-view #btn-play.is-loading { opacity: 0.75; cursor: wait; }
+.player-view #btn-play.is-playing .ic-play,
+.player-view #btn-play.is-loading .ic-play { display: none; }
+.player-view #btn-play.is-playing .ic-pause,
+.player-view #btn-play.is-loading .ic-pause { display: block; }
+.player-view #btn-play.is-loading { opacity: 0.78; cursor: pointer; }
 
 /* リピート / 単曲リピート アイコンの出し分け(is-one) */
 .player-view #btn-repeat .ic-repeat-one { display: none; }
