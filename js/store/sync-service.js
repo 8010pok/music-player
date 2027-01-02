@@ -44,9 +44,33 @@ import {
   isTombstoned,
 } from "./tombstone.js";
 
+import { appState } from "../state.js";
+
+// 再生開始時の playCount / lastPlayedAt / duration / cached などシステム自動更新のみの
+// 変更で毎曲6秒後に全曲JSONクラウド同期が発火して音切れ・UI重化を起こすのを防ぐ
+const PLAYBACK_TELEMETRY_ONLY_KEYS = new Set([
+  "playCount",
+  "lastPlayedAt",
+  "duration",
+  "cached",
+  "audioProps",
+  "fileSize",
+  "_metaParsed",
+]);
+
+export function isPlaybackTelemetryOnlyMutation(mutationType, details) {
+  if (mutationType !== "track:update") return false;
+  const patch = details && details.patch;
+  if (!patch || typeof patch !== "object") return false;
+  const keys = Object.keys(patch);
+  if (keys.length === 0) return false;
+  return keys.every((k) => PLAYBACK_TELEMETRY_ONLY_KEYS.has(k));
+}
+
 // 永続化層の共通変更通知を購読し、全変更経路で確実に dirty 状態を更新
-onLibraryMutated((mutationType) => {
-  recordLibraryModified();
+onLibraryMutated((mutationType, details) => {
+  const deferUpload = isPlaybackTelemetryOnlyMutation(mutationType, details);
+  recordLibraryModified({ deferUpload });
 });
 
 const SYNC_FILE_NAME = "music-player-library-sync.json";
@@ -814,7 +838,7 @@ let _currentGeneration = 0;
 /**
  * ライブラリに変更があったことを記録（タイムスタンプ更新 ＆ 自動同期トリガー）
  */
-export function recordLibraryModified() {
+export function recordLibraryModified({ deferUpload = false } = {}) {
   _currentGeneration++;
   try {
     if (typeof localStorage !== "undefined") {
@@ -823,7 +847,9 @@ export function recordLibraryModified() {
       localStorage.setItem(STORAGE_KEY_GEN, String(_currentGeneration));
     }
   } catch {}
-  scheduleDebouncedAutoUpload();
+  if (!deferUpload) {
+    scheduleDebouncedAutoUpload();
+  }
 }
 
 /**
@@ -906,10 +932,11 @@ export function scheduleDebouncedAutoUpload(delayMs = DEBOUNCE_DELAY_MS) {
   }
   _debounceTimer = setTimeout(() => {
     _debounceTimer = null;
-    // Drive 取り込み中は自動同期を延期する（全件JSON生成と取り込みが重なると
-    // iOS でメモリ kill されうるため。取り込み完了後に改めて実行される）
-    if (isDriveImportBusy()) {
-      scheduleDebouncedAutoUpload();
+    // Drive 取り込み中または楽曲の読み込み中は自動同期を延期する（全件JSON生成と取り込み/
+    // 再生立ち上がりが重なると iOS でのメモリ圧迫や再生開始遅延・音途切れの原因になるため）
+    const pbStatus = appState?.get?.()?.playbackStatus;
+    if (isDriveImportBusy() || pbStatus === "loading") {
+      scheduleDebouncedAutoUpload(12000);
       return;
     }
     // オフラインの場合はエラーを出さず、オンライン復帰時に実行する

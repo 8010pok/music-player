@@ -2860,6 +2860,23 @@ function startPlayingWatchdog(attemptId, track, startTime, isDirectStream) {
       console.warn("[audio-engine] Drive中継が8.5秒間 readyState=0 のため再接続を試行します:", track.id);
       recordSessionDiagEvent("proxy_hang_nudge_retry", track.id);
       baseSession.proxyNudgeInProgress = true;
+      // 8.5s で再接続した直後の 10.0s (わずか 1.5 秒後) に playingWatchdogTimer が即死させるのを防ぐため、
+      // 再接続完了用の 8 秒猶予タイマーへ安全に延長する
+      if (state.playingWatchdogTimer) {
+        clearTimeout(state.playingWatchdogTimer);
+        state.playingWatchdogTimer = setTimeout(() => {
+          state.playingWatchdogTimer = null;
+          if (attemptId !== state.currentPlayAttemptId) return;
+          if (state.userPausedExplicitly || appState.get().playbackStatus === "playing") return;
+          if (baseSession.isStale || baseSession !== activePlaybackSession) return;
+          const elCheck = getAudioElement();
+          if (elCheck && (!elCheck.paused || elCheck.readyState >= 2)) return;
+          logPlaybackEvent("playing_timeout", { track, attemptId, error: new Error("16.5s proxy reconnect watchdog timeout") });
+          logPerfMark(track?.id, "proxy_watchdog_timeout", state.currentPlayAttemptStartTime);
+          handlePlaybackFinalFailure(attemptId, track, new Error("中継ストリーミングの再生待機タイムアウト (再接続後8s)"));
+        }, 8000);
+        if (typeof state.playingWatchdogTimer?.unref === "function") state.playingWatchdogTimer.unref();
+      }
       try {
         curEl.preload = "auto";
         curEl.src = bustUrl;
@@ -3077,10 +3094,7 @@ export function attachElementListeners(el) {
     }
     logPlaybackEvent("playing", { targetEl: e.currentTarget || el });
     clearPlayingWatchdog();
-    if (stallRecoveryTimer) {
-      clearTimeout(stallRecoveryTimer);
-      stallRecoveryTimer = null;
-    }
+    clearStallRecoveryTimer();
     onPlaying(e);
   });
 

@@ -152,6 +152,28 @@ test("audio-engine.js / library-db.js / app.js / drive-service.js / view-home.js
   ok(dsSrc.includes("const HEADER_BATCH_SIZE = 3;"), "通常 Drive 取り込みが 3 並列バッチで実行される");
   ok(dsSrc.includes("await bulkPutTracks("), "通常 Drive 取り込みが単一トランザクション bulkPutTracks で保存する");
   ok(dsSrc.includes("hasCompleteExistingMeta"), "未変更・完全メタデータ済み既存曲の不要なヘッダ再取得をスキップする");
+
+  // v1.17.38 深層監査の追加修正検証
+  const syncSrc = readRepo("js/store/sync-service.js");
+  ok(syncSrc.includes("isPlaybackTelemetryOnlyMutation"), "再生回数/最終再生日時のみの更新で毎曲クラウド同期が走らない");
+  ok(syncSrc.includes('pbStatus === "loading"'), "楽曲読み込み中は自動同期アップロードを延期する");
+
+  const metaSrc = readRepo("js/metadata/index.js");
+  ok(metaSrc.includes("_artworkDataUrlLru") && metaSrc.includes("computeArtworkBlobFingerprint"), "同一アルバムジャケットの重複 Canvas リサイズを LRU で排除する");
+
+  ok(aeSrc.includes("16.5s proxy reconnect watchdog timeout"), "8.5秒再接続後に10秒タイマーで1.5秒即死させず8秒猶予へ延長する");
+  ok(aeSrc.includes("clearPlayingWatchdog();\n    clearStallRecoveryTimer();"), "playing 復帰時に stallRecoveryReconnectArmed を含むタイマー状態を完全にリセットする");
+});
+
+const { isPlaybackTelemetryOnlyMutation } = await import("../js/store/sync-service.js");
+
+test("isPlaybackTelemetryOnlyMutation: playCount/lastPlayedAt/duration のみは true、ユーザー編集や削除は false", () => {
+  strictEqual(isPlaybackTelemetryOnlyMutation("track:update", { id: "t1", patch: { playCount: 3, lastPlayedAt: 12345 } }), true);
+  strictEqual(isPlaybackTelemetryOnlyMutation("track:update", { id: "t1", patch: { duration: 240.5 } }), true);
+  strictEqual(isPlaybackTelemetryOnlyMutation("track:update", { id: "t1", patch: { title: "新タイトル", playCount: 3 } }), false);
+  strictEqual(isPlaybackTelemetryOnlyMutation("track:update", { id: "t1", patch: { loved: true } }), false);
+  strictEqual(isPlaybackTelemetryOnlyMutation("track:put", { id: "t1" }), false);
+  strictEqual(isPlaybackTelemetryOnlyMutation("track:delete", { id: "t1" }), false);
 });
 
 console.log(`\n全 ${passed} テスト合格 ✓`);

@@ -14,6 +14,36 @@ import { parseWav } from "./parse-wav.js";
 import { parseWebm } from "./parse-webm.js";
 import { parseArtistAndTitle } from "../lastfm/scrobble-cleaner.js";
 
+const _artworkDataUrlLru = new Map();
+const MAX_ARTWORK_LRU = 24;
+
+async function computeArtworkBlobFingerprint(blob) {
+  if (!blob || typeof blob.size !== "number" || blob.size < 8) return "";
+  try {
+    const headSize = Math.min(blob.size, 64);
+    const headBuf = await blob.slice(0, headSize).arrayBuffer();
+    const headBytes = new Uint8Array(headBuf);
+    let h1 = 2166136261 >>> 0;
+    for (let i = 0; i < headBytes.length; i++) {
+      h1 ^= headBytes[i];
+      h1 = Math.imul(h1, 16777619) >>> 0;
+    }
+    let h2 = 2166136261 >>> 0;
+    if (blob.size > 64) {
+      const tailStart = Math.max(headSize, blob.size - 64);
+      const tailBuf = await blob.slice(tailStart, blob.size).arrayBuffer();
+      const tailBytes = new Uint8Array(tailBuf);
+      for (let i = 0; i < tailBytes.length; i++) {
+        h2 ^= tailBytes[i];
+        h2 = Math.imul(h2, 16777619) >>> 0;
+      }
+    }
+    return `${blob.type || ""}:${blob.size}:${h1.toString(16)}:${h2.toString(16)}`;
+  } catch {
+    return "";
+  }
+}
+
 /**
  * File または Blob+name から共通メタデータを抽出
  * @param {File|Blob} fileOrBlob
@@ -89,7 +119,23 @@ export async function extractMetadata(fileOrBlob, name) {
       parsed.artworkBlob = null;
     } else {
       try {
-        parsed.artworkDataUrl = await blobToDataUrl(parsed.artworkBlob, 500);
+        const fp = await computeArtworkBlobFingerprint(parsed.artworkBlob);
+        if (fp && _artworkDataUrlLru.has(fp)) {
+          const cachedUrl = _artworkDataUrlLru.get(fp);
+          _artworkDataUrlLru.delete(fp);
+          _artworkDataUrlLru.set(fp, cachedUrl);
+          parsed.artworkDataUrl = cachedUrl;
+        } else {
+          const dataUrl = await blobToDataUrl(parsed.artworkBlob, 500);
+          parsed.artworkDataUrl = dataUrl;
+          if (fp && dataUrl) {
+            _artworkDataUrlLru.set(fp, dataUrl);
+            if (_artworkDataUrlLru.size > MAX_ARTWORK_LRU) {
+              const oldest = _artworkDataUrlLru.keys().next().value;
+              if (oldest !== undefined) _artworkDataUrlLru.delete(oldest);
+            }
+          }
+        }
       } catch {}
     }
   }
