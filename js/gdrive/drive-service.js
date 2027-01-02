@@ -2378,6 +2378,58 @@ export async function promptDriveReconnectModal({
  * @param {number} [fullFileSize=0] ファイル全体のバイトサイズ（CBR MP3等の再生時間計算で0:39固定化を防ぐため）
  * @returns {Promise<Blob|null>}
  */
+/**
+ * ストリーム受信途中のチャンク群から FLAC メタデータブロック終端オフセットを検査する。
+ * - 先頭4バイトが "fLaC" であれば、各メタデータブロックの 4B ヘッダ (isLast + type + 24bit length) を辿る
+ * - isLast ビットが立った最終メタデータブロックの末尾まで受信済みなら、そのバイト長を返す
+ * - まだ不足している / FLAC 以外 / 不正な場合は null を返す
+ * @param {Uint8Array[]} chunks
+ * @param {number} totalLoaded
+ * @returns {number|null}
+ */
+export function detectFlacMetadataEndOffset(chunks, totalLoaded) {
+  if (!Array.isArray(chunks) || totalLoaded < 8) return null;
+  const readByteAt = (offset) => {
+    let pos = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      const c = chunks[i];
+      if (offset < pos + c.length) return c[offset - pos];
+      pos += c.length;
+    }
+    return -1;
+  };
+  // "fLaC" マジックチェック
+  if (
+    readByteAt(0) !== 0x66 ||
+    readByteAt(1) !== 0x4c ||
+    readByteAt(2) !== 0x61 ||
+    readByteAt(3) !== 0x43
+  ) {
+    return null;
+  }
+  let p = 4;
+  // 最大 64 ブロックまで安全に走査
+  for (let blk = 0; blk < 64; blk++) {
+    if (p + 4 > totalLoaded) return null;
+    const b0 = readByteAt(p);
+    const b1 = readByteAt(p + 1);
+    const b2 = readByteAt(p + 2);
+    const b3 = readByteAt(p + 3);
+    if (b0 < 0 || b1 < 0 || b2 < 0 || b3 < 0) return null;
+    const isLast = (b0 & 0x80) !== 0;
+    const type = b0 & 0x7f;
+    if (type === 127) return null; // 無効タイプ
+    const len = (b1 << 16) | (b2 << 8) | b3;
+    const end = p + 4 + len;
+    if (isLast) {
+      return totalLoaded >= end ? end : null;
+    }
+    p = end;
+    if (p >= totalLoaded) return null;
+  }
+  return null;
+}
+
 export async function fetchDriveAudioHeader(fileId, maxBytes = 1572864, fullFileSize = 0) {
   let token = await getDriveToken();
   if (!token) return null;
@@ -2431,14 +2483,19 @@ export async function fetchDriveAudioHeader(fileId, maxBytes = 1572864, fullFile
       const reader = res.body.getReader();
       const chunks = [];
       let loaded = 0;
+      let flacEarlyStopAt = null;
       while (loaded < maxBytes) {
         const { done, value } = await reader.read();
         if (done) break;
         chunks.push(value);
         loaded += value.length;
+        // FLAC は先頭メタデータブロック終端 (isLast) に到達した時点でタグ・ジャケット・duration が
+        // 100% 揃うため、残り 1MB 以上の音声フレームを無駄にダウンロードせず即打ち切りする
+        flacEarlyStopAt = detectFlacMetadataEndOffset(chunks, loaded);
+        if (flacEarlyStopAt !== null) break;
       }
       try { await reader.cancel(); } catch {}
-      writeImportDiag("header_read_done", { loaded });
+      writeImportDiag("header_read_done", { loaded, flacEarlyStopAt });
       const contentType = res.headers.get("Content-Type") || "audio/flac";
       outBlob = new Blob(chunks, { type: contentType });
     } else {
@@ -2926,6 +2983,246 @@ async function importDriveFilesToLibraryInner(driveFiles, { cacheBlobs = false, 
     }
   }
 
+  const shouldFetchBlob = cacheBlobs || normalizeAudio;
+
+  if (!shouldFetchBlob && driveFiles.length > 0) {
+    // 高速パス（通常 Drive 取り込み）:
+    // - FLAC 等は detectFlacMetadataEndOffset によりメタデータ終端で即打ち切り
+    // - 最大 3 並列バッチでヘッダ取得＋メタデータ解析し、bulkPutTracks で単一 IDB トランザクション保存
+    // - 変更なし＆完全メタデータ済みの既存曲は不要なヘッダ再ダウンロードをスキップ
+    const HEADER_BATCH_SIZE = 3;
+    let processedCount = 0;
+
+    for (let batchStart = 0; batchStart < driveFiles.length; batchStart += HEADER_BATCH_SIZE) {
+      const batchFiles = driveFiles.slice(batchStart, batchStart + HEADER_BATCH_SIZE);
+      const batchPrepared = await Promise.all(batchFiles.map(async (file, offset) => {
+        const idx = batchStart + offset;
+        writeImportDiag("file_start", {
+          index: idx + 1,
+          total: driveFiles.length,
+          name: file?.name || "",
+          mimeType: file?.mimeType || "",
+          size: file?.size || "",
+        });
+
+        if (!isSupportedDriveAudioFile(file)) {
+          return { kind: "unsupported", file };
+        }
+
+        try {
+          const trackId = trackIdFromDriveFileId(file.id);
+          const existing = existingByIdMap.get(trackId) || existingByDriveIdMap.get(file.id) || (await getTrack(trackId).catch(() => null));
+          const isExisting = Boolean(existing);
+
+          const remoteSize = parseInt(file.size, 10) || 0;
+          const existingSize = existing ? (existing.fileSize || 0) : 0;
+          const sizeChanged = Boolean(remoteSize && existingSize && remoteSize !== existingSize);
+          const remoteMod = file.modifiedTime || "";
+          const existingMod = existing ? (existing.driveModifiedTime || "") : "";
+          const modChanged = Boolean(remoteMod && existingMod && remoteMod !== existingMod);
+          const fileContentChanged = sizeChanged || modChanged;
+
+          const tombDeletedAt = getTombstoneDeletedAt(trackId, "track");
+          const wasTombstoned = tombDeletedAt > 0 || isTombstoned(trackId, 0, "track");
+          const minUpdatedAt = wasTombstoned ? Math.max(Date.now(), tombDeletedAt + 1000) : Date.now();
+
+          const folder = file.folderName || defaultAlbumName || "";
+          const inferred = inferMetadataFromFileName(file.name, folder);
+
+          // 変更なしの既存曲で既に十分なメタデータ（duration / album / artwork 判定済み）がある場合は
+          // ネットワークからのヘッダ再ダウンロードをスキップして高速化
+          const hasCompleteExistingMeta = Boolean(
+            existing &&
+            !fileContentChanged &&
+            existing.duration > 0 &&
+            !isSuspectPartialHeaderDuration(existing) &&
+            existing.album &&
+            !isInvalidDriveAlbum(existing.album) &&
+            (existing.artworkDataUrl || existing.artworkBlob || existing._noEmbeddedArt)
+          );
+
+          let extractedMeta = null;
+          if (!hasCompleteExistingMeta) {
+            try {
+              writeImportDiag("header_fetch", { name: file.name });
+              const headerBlob = await fetchDriveAudioHeader(file.id, 1572864, remoteSize);
+              if (headerBlob && headerBlob.size > 0) {
+                writeImportDiag("metadata", { name: file.name, blobSize: headerBlob.size });
+                extractedMeta = await extractMetadata(headerBlob, file.name);
+                writeImportDiag("metadata_done", {
+                  name: file.name,
+                  hasArtwork: !!(extractedMeta && extractedMeta.artworkBlob),
+                  artworkSize: (extractedMeta && extractedMeta.artworkBlob && extractedMeta.artworkBlob.size) || 0,
+                });
+              }
+            } catch (e) {
+              console.warn("[drive-service] 先頭ヘッダメタデータ抽出失敗、推測へフォールバック:", file.name, e);
+            }
+          }
+
+          const track = buildDriveTrackRecord({
+            file,
+            existing,
+            extractedMeta,
+            inferred,
+            folder,
+            normResult: null,
+            blob: null,
+            isCached: false,
+            importTarget,
+            minUpdatedAt,
+          });
+
+          if (fileContentChanged && existing && existing.cached) {
+            await deleteCachedBlob(track.id).catch((delErr) => {
+              console.warn("[drive-service] 古いBlobキャッシュ削除失敗:", delErr);
+            });
+          }
+
+          return {
+            kind: "ready",
+            file,
+            track,
+            trackId,
+            isExisting,
+            wasTombstoned,
+          };
+        } catch (e) {
+          return { kind: "error", file, error: e };
+        }
+      }));
+
+      // 準備できたレコードを一括 IDB 保存（トランザクション回数を 1/3 に圧縮）
+      const readyItems = [];
+      for (const item of batchPrepared) {
+        processedCount++;
+        if (typeof onProgress === "function") {
+          onProgress(processedCount, driveFiles.length, item.file);
+        }
+        if (item.kind === "unsupported") {
+          unsupported++;
+          failures.push({
+            name: item.file?.name || "unknown",
+            stage: "format_check",
+            errorCode: "UNSUPPORTED_FORMAT",
+            message: `非対応または未確認の音声形式です (${item.file?.mimeType || getFileExtension(item.file?.name)})`,
+          });
+          continue;
+        }
+        attempted++;
+        if (item.kind === "error") {
+          console.warn("[drive-service] インポート失敗:", item.file?.name, item.error);
+          failed++;
+          const safeErr = sanitizeDriveSafeError(item.error, {
+            folderName: item.file?.folderName || defaultAlbumName || "",
+            folderId: item.file?.id || "",
+            stage: "import",
+          });
+          failures.push({
+            name: item.file?.name || "unknown",
+            stage: safeErr.stage,
+            errorCode: safeErr.errorCode,
+            message: safeErr.message,
+          });
+          continue;
+        }
+        if (item.wasTombstoned) {
+          tombstoned++;
+        }
+        readyItems.push(item);
+      }
+
+      if (readyItems.length > 0) {
+        writeImportDiag("put_track", {
+          name: readyItems[readyItems.length - 1].file?.name || "",
+          batchCount: readyItems.length,
+          cached: false,
+        });
+        let batchSaved = false;
+        try {
+          await bulkPutTracks(readyItems.map((it) => ({ track: it.track, blob: null })));
+          batchSaved = true;
+        } catch (batchErr) {
+          console.warn("[drive-service] bulkPutTracks 失敗、個別保存へフォールバック:", batchErr);
+        }
+
+        for (const it of readyItems) {
+          if (!batchSaved) {
+            try {
+              await putTrack(it.track, null);
+            } catch (singleErr) {
+              console.warn("[drive-service] 個別 putTrack 失敗:", it.file?.name, singleErr);
+              failed++;
+              const safeErr = sanitizeDriveSafeError(singleErr, {
+                folderName: it.file?.folderName || defaultAlbumName || "",
+                folderId: it.file?.id || "",
+                stage: "import",
+              });
+              failures.push({
+                name: it.file?.name || "unknown",
+                stage: safeErr.stage,
+                errorCode: safeErr.errorCode,
+                message: safeErr.message,
+              });
+              continue;
+            }
+          }
+
+          if (it.wasTombstoned) {
+            const didRemove = removeTombstone(it.trackId, "track");
+            if (didRemove) {
+              restored++;
+            } else {
+              console.warn(`[drive-service] ⚠️ 曲 ${it.trackId} の Tombstone 解除に失敗しました`);
+              failures.push({
+                name: it.file?.name || "unknown",
+                stage: "tombstone_restore",
+                errorCode: "TOMBSTONE_REMOVE_FAILED",
+                message: "トラック保存後のTombstone解除に失敗しました。次回同期で再削除される恐れがあります",
+              });
+            }
+          }
+
+          if (it.track._importDiagnosis) {
+            _importAlbumDiagnoses.push(it.track._importDiagnosis);
+            if (_importAlbumDiagnoses.length > MAX_DIAGNOSES) {
+              _importAlbumDiagnoses.shift();
+            }
+          }
+
+          existingByIdMap.set(it.track.id, it.track);
+          existingByDriveIdMap.set(it.file.id, it.track);
+          if (it.isExisting) {
+            updated++;
+          } else {
+            added++;
+          }
+        }
+      }
+
+      // バッチ間にイベントループへ譲る
+      await new Promise((r) => setTimeout(r, 0));
+    }
+
+    writeImportDiag("import_done", { added, updated, failed });
+    return {
+      selected,
+      discovered,
+      attempted,
+      added,
+      updated,
+      skippedSameFile,
+      restored,
+      failed,
+      unsupported,
+      tombstoned,
+      partialFolders,
+      failures,
+      diagnoses: [..._importAlbumDiagnoses],
+      importTarget: importTarget || null,
+    };
+  }
+
   for (let i = 0; i < driveFiles.length; i++) {
     const file = driveFiles[i];
     writeImportDiag("file_start", {
@@ -2981,8 +3278,6 @@ async function importDriveFilesToLibraryInner(driveFiles, { cacheBlobs = false, 
       const folder = file.folderName || defaultAlbumName || "";
       const inferred = inferMetadataFromFileName(file.name, folder);
 
-      const shouldFetchBlob = cacheBlobs || normalizeAudio;
-
       if (shouldFetchBlob) {
         writeImportDiag("blob_fetch", { name: file.name });
         // Blob をダウンロードして完全メタデータを抽出
@@ -3036,79 +3331,6 @@ async function importDriveFilesToLibraryInner(driveFiles, { cacheBlobs = false, 
         // 3. putTrack 実行
         writeImportDiag("put_track", { name: file.name, cached: true });
         await putTrack(track, blob);
-
-        // 4. putTrack 成功確認後にのみ同一 track ID の Tombstone を安全に解除
-        if (wasTombstoned) {
-          const didRemove = removeTombstone(trackId, "track");
-          if (didRemove) {
-            restored++;
-          } else {
-            console.warn(`[drive-service] ⚠️ 曲 ${trackId} の Tombstone 解除に失敗しました`);
-            failures.push({
-              name: file?.name || "unknown",
-              stage: "tombstone_restore",
-              errorCode: "TOMBSTONE_REMOVE_FAILED",
-              message: "トラック保存後のTombstone解除に失敗しました。次回同期で再削除される恐れがあります",
-            });
-          }
-        }
-
-        if (track._importDiagnosis) {
-          _importAlbumDiagnoses.push(track._importDiagnosis);
-          if (_importAlbumDiagnoses.length > MAX_DIAGNOSES) {
-            _importAlbumDiagnoses.shift();
-          }
-        }
-
-        existingByIdMap.set(track.id, track);
-        existingByDriveIdMap.set(file.id, track);
-        if (isExisting) {
-          updated++;
-        } else {
-          added++;
-        }
-      } else {
-        // メタデータレコードを作成（音源 Blob は再生時にオンデマンドで取得・ストリーミング）
-        let extractedMeta = null;
-        try {
-          writeImportDiag("header_fetch", { name: file.name });
-          const headerBlob = await fetchDriveAudioHeader(file.id, 1572864, parseInt(file.size, 10) || 0);
-          if (headerBlob && headerBlob.size > 0) {
-            writeImportDiag("metadata", { name: file.name, blobSize: headerBlob.size });
-            extractedMeta = await extractMetadata(headerBlob, file.name);
-            writeImportDiag("metadata_done", {
-              name: file.name,
-              hasArtwork: !!(extractedMeta && extractedMeta.artworkBlob),
-              artworkSize: (extractedMeta && extractedMeta.artworkBlob && extractedMeta.artworkBlob.size) || 0,
-            });
-          }
-        } catch (e) {
-          console.warn("[drive-service] 先頭ヘッダメタデータ抽出失敗、推測へフォールバック:", file.name, e);
-        }
-
-        const track = buildDriveTrackRecord({
-          file,
-          existing,
-          extractedMeta,
-          inferred,
-          folder,
-          normResult: null,
-          blob: null,
-          isCached: false,
-          importTarget,
-          minUpdatedAt,
-        });
-
-        // 実体変更があり今回Blobを取得しない場合は、古いキャッシュBlobを削除して不整合を防止
-        if (fileContentChanged && existing && existing.cached) {
-          await deleteCachedBlob(track.id).catch((delErr) => {
-            console.warn("[drive-service] 古いBlobキャッシュ削除失敗:", delErr);
-          });
-        }
-
-        // 3. putTrack 実行
-        writeImportDiag("put_track", { name: file.name, cached: false });
-        await putTrack(track, null);
 
         // 4. putTrack 成功確認後にのみ同一 track ID の Tombstone を安全に解除
         if (wasTombstoned) {

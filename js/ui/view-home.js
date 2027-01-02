@@ -707,7 +707,7 @@ export async function mount(root) {
     if (model.quickTracks.length > 0 && typeof prewarmTracks === "function") {
       const runPrewarm = () => {
         if (!disposed && model?.quickTracks) {
-          try { prewarmTracks(model.quickTracks.slice(0, 4)); } catch {}
+          try { prewarmTracks(model.quickTracks.slice(0, 4).map((t) => t.id)); } catch {}
         }
       };
       if (typeof requestIdleCallback === "function") {

@@ -21,7 +21,7 @@
  */
 
 import { appState } from "../state.js";
-import { getBlob, saveBlob, getTrack, getMemoryBlob, putMemoryBlob, evictMemoryBlob, deleteCachedBlob, hasCachedBlob, cacheDriveTrackInBackground, isSuspectPartialHeaderDuration, recordHistory, updateTrack, getAllTracks } from "../store/library-db.js";
+import { getBlob, saveBlob, getTrack, getMemoryBlob, putMemoryBlob, evictMemoryBlob, deleteCachedBlob, hasCachedBlob, hasCachedBlobSync, cacheDriveTrackInBackground, isSuspectPartialHeaderDuration, recordHistory, updateTrack, getAllTracks } from "../store/library-db.js";
 import {
   applyEffectsSetting,
   applyEqGains,
@@ -1284,6 +1284,38 @@ function abortActiveBackgroundCache(exceptTrackId = null) {
   }
 }
 
+/**
+ * 現在プロキシストリーミング再生中の音声要素が、裏でフルダウンロード（50MB+ FLAC 等）を
+ * 走らせても音切れしないだけの十分な先行バッファを確保できているか判定する。
+ */
+export function isStreamBufferHealthyForBgCache(el = null, session = null) {
+  const activeSess = session || activePlaybackSession;
+  if (!activeSess || activeSess.sourceType !== "drive_proxy_stream") return true;
+  if (state.isWaitingOrStalled || state.transitioning) return false;
+  const targetEl = el || streamAudioEl;
+  if (!targetEl || targetEl.paused || targetEl.ended) return false;
+  if (typeof targetEl.readyState === "number" && targetEl.readyState < 3) return false;
+  const cur = (typeof targetEl.currentTime === "number" && isFinite(targetEl.currentTime)) ? targetEl.currentTime : 0;
+  const dur = (typeof targetEl.duration === "number" && isFinite(targetEl.duration) && targetEl.duration > 0) ? targetEl.duration : 0;
+  const buf = targetEl.buffered;
+  if (!buf || typeof buf.length !== "number" || buf.length === 0) return false;
+  let aheadSec = 0;
+  let maxEnd = 0;
+  for (let i = 0; i < buf.length; i++) {
+    try {
+      const s = buf.start(i);
+      const e = buf.end(i);
+      if (e > maxEnd) maxEnd = e;
+      if (cur >= s - 1 && cur <= e + 0.5) {
+        aheadSec = Math.max(aheadSec, e - cur);
+      }
+    } catch {}
+  }
+  // 曲末尾付近までバッファ完了しているか、現在位置より 25 秒以上先行バッファ済みなら安全
+  if (dur > 0 && maxEnd >= dur - 5) return true;
+  return aheadSec >= 25;
+}
+
 function startBackgroundDriveCache(trackId, t0, onDone = null) {
   if (!trackId || typeof trackId !== "string" || !trackId.startsWith("gd-")) return;
   if (onDone) {
@@ -1296,29 +1328,39 @@ function startBackgroundDriveCache(trackId, t0, onDone = null) {
   activeBackgroundCacheController = controller;
   logPerfMark(trackId, "background_cache_started", t0);
 
-  // 現在プロキシストリーミング再生中の曲自身をキャッシュする場合のみ、立ち上がり 3 秒間は
-  // ストリーミングバッファへ回線帯域を譲り、再生開始直後の音途切れ・バッファ枯渇を防ぐ。
-  // （次曲先行キャッシュ時は currentTrack.id !== trackId のため遅延なしで即開始）
-  const isStreamingSameTrack =
-    activePlaybackSession?.sourceType === "drive_proxy_stream" &&
-    appState.get().currentTrack?.id === trackId;
+  // プロキシストリーミング再生中に裏で 50MB+ の FLAC フルダウンロードが同時に走ると
+  // モバイル回線・IDB I/O を奪い合い音がプツプツ途切れる。
+  // 再生開始直後は回線を 100% ストリーミングへ譲り、十分な先行バッファ (25秒以上または曲末まで)
+  // が確保されてからバックグラウンドキャッシュを開始する。
+  const isProxyStreamingNow = activePlaybackSession?.sourceType === "drive_proxy_stream";
+  const isStreamingSameTrack = isProxyStreamingNow && appState.get().currentTrack?.id === trackId;
 
-  const waitHeadStart = isStreamingSameTrack
-    ? new Promise((resolve) => {
-        if (controller.signal.aborted) { resolve(); return; }
-        const timer = setTimeout(() => {
-          controller.signal.removeEventListener("abort", onAbort);
-          resolve();
-        }, 3000);
-        const onAbort = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        controller.signal.addEventListener("abort", onAbort, { once: true });
-      })
-    : Promise.resolve();
+  const sleepAbortable = (ms) => new Promise((resolve) => {
+    if (controller.signal.aborted) { resolve(); return; }
+    const timer = setTimeout(() => {
+      controller.signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    if (typeof timer?.unref === "function") timer.unref();
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+  });
 
-  waitHeadStart
+  const waitForSafeBandwidth = async () => {
+    if (!isProxyStreamingNow) return;
+    // 同曲は最低 8 秒、次曲先行でも最低 4 秒は立ち上がり帯域を保護
+    await sleepAbortable(isStreamingSameTrack ? 8000 : 4000);
+    const deadline = Date.now() + 45000;
+    while (!controller.signal.aborted && Date.now() < deadline) {
+      if (isStreamBufferHealthyForBgCache()) return;
+      await sleepAbortable(2000);
+    }
+  };
+
+  waitForSafeBandwidth()
     .then(() => {
       if (controller.signal.aborted) return;
       return cacheDriveTrackInBackground(trackId, { signal: controller.signal });
@@ -2215,6 +2257,12 @@ function clearStallRecoveryTimer() {
 const onStallOrWaiting = (target) => {
   if (target !== getAudioElement()) return;
   if (state.userPausedExplicitly || !appState.get().isPlaying || state.transitioning) return;
+  // 再生ストリームがバッファ待ち・ストールした瞬間に、裏で走っている 50MB+ の
+  // Drive フルダウンロードを即中断して回線帯域とディスク I/O を再生側へ返還する
+  if (activeBackgroundCacheTrackId) {
+    recordSessionDiagEvent("bg_cache_aborted_on_stall", activeBackgroundCacheTrackId);
+    abortActiveBackgroundCache();
+  }
   const baseSession = activePlaybackSession;
   // 再シーク (curEl.currentTime = curPos) によって再発火した waiting/stalled が
   // 進行中の 4.5s 再接続タイマーを打ち消して無限ループ化するのを防ぐ
@@ -3827,12 +3875,14 @@ export async function setQueueAndPlay(tracks, startIndex = 0) {
     return;
   }
 
-  // 2.5. 未キャッシュ確定 (cached === false) の Drive 曲でプロキシセッション確立済みなら同期開始
+  // 2.5. 未キャッシュ確定 (cached === false または _cachedBlobKeySet で不在確定) の Drive 曲で
+  //      プロキシセッション確立済みなら同期開始（IDB 往復・primeAudioElement 待ちを完全省略）
   const pubStart = getPublic() || {};
+  const knownUncached = cur.cached === false || hasCachedBlobSync(cur.id) === false;
   if (
     pubStart.driveProxyStreamEnabled &&
     isDriveTrack(cur) &&
-    cur.cached === false &&
+    knownUncached &&
     isDriveStreamSessionReady()
   ) {
     const proxyUrl = getDriveProxyStreamUrl(cur);
@@ -3914,11 +3964,13 @@ export async function playNext() {
     }
   }
   const pubNext = getPublic() || {};
+  const nextKnownUncached = !t.cached || hasCachedBlobSync(t.id) === false;
   if (
     pubNext.driveProxyStreamEnabled &&
     isDriveTrack(t) &&
     isDriveStreamSessionReady() &&
-    !t.cached
+    nextKnownUncached &&
+    hasCachedBlobSync(t.id) !== true
   ) {
     const proxyUrl = getDriveProxyStreamUrl(t);
     if (proxyUrl) {
@@ -4627,11 +4679,13 @@ function advanceFromEnded() {
   // 既にプロキシセッションが確立済みなら await を挟まず同期パスで /api/drive-stream を即座に開始する。
   // （キャッシュ済みの曲は上の preloadUrl / memBlob / prewarmCache が先にヒットするため競合しない）
   const pubEnded = getPublic() || {};
+  const endedKnownUncached = !track.cached || hasCachedBlobSync(track.id) === false;
   if (
     pubEnded.driveProxyStreamEnabled &&
     isDriveTrack(track) &&
     isDriveStreamSessionReady() &&
-    !track.cached
+    endedKnownUncached &&
+    hasCachedBlobSync(track.id) !== true
   ) {
     const proxyUrl = getDriveProxyStreamUrl(track);
     if (proxyUrl) {
@@ -5534,8 +5588,9 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
   // 1. Prewarm キャッシュにあるか確認
   const prewarmed = prewarmCache.get(track.id);
   if (prewarmed) {
-    if (pub.driveProxyStreamEnabled && (isDrive || isDriveTrack(track))) {
-      // ★ Beta中継ON時は、prewarm側の全量Blob取得待機を完全破棄して即時Range中継へ進む
+    if (pub.driveProxyStreamEnabled && (isDrive || isDriveTrack(track)) && (prewarmed.isStream || !prewarmed.objectUrl)) {
+      // ★ Beta中継ON時は、未完了PromiseやストリームURLの待機を破棄して即時Range中継へ進む
+      //   （すでにキャッシュ済みローカル Blob の objectUrl が完了済みなら 0ms ヒットとして活用する）
       prewarmCache.delete(track.id);
     } else if (prewarmed.isStream && shouldBypassDriveStreaming(track)) {
       prewarmCache.delete(track.id);
@@ -5552,7 +5607,10 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
         state.isDirectStream = true;
         if (needsWebAudio) notifyUncachedFastStreamOnce();
       }
-      if (targetUrl) logPerfMark(track.id, "prewarm_hit", t0);
+      if (targetUrl) {
+        if (!prewarmed.isStream) session.isCached = true;
+        logPerfMark(track.id, "prewarm_hit", t0);
+      }
     }
   }
 
@@ -5899,6 +5957,8 @@ async function loadAndPlay(track, { startTime = 0, _skipTruncatedCacheRetry = fa
     if (isUncachedDirectStream) {
       // 5. mainAudioEl を pause
       try { mainAudioEl.pause(); } catch {}
+      // streamAudioEl へ切り替える際は mainAudioEl 用プライマーの完了を待たない（不要な開始遅延を除去）
+      primePromise = null;
       // 6. mainAudioEl が非アクティブなら src 解除後に load
       if (mainAudioEl.src) {
         mainAudioEl.removeAttribute("src");

@@ -364,7 +364,24 @@ async function main() {
   }
   await refreshBadge();
   // 起動時にもキュー試行 (1.5 秒遅延でネットワーク確定を待つ)
+  // 起動直後にキャッシュ済み Blob キー一覧と Drive 中継セッションを裏で先読みし、
+  // 1曲目タップ時の IndexedDB 問い合わせ・Cookie セッション確立待ちを 0ms に近づける
+  import("./store/library-db.js")
+    .then(({ warmCachedBlobKeySet }) => warmCachedBlobKeySet && warmCachedBlobKeySet())
+    .catch(() => {});
   if (navigator.onLine) {
+    import("./gdrive/drive-service.js")
+      .then(async ({ isDriveConnected, getDriveToken, ensureDriveStreamSession, isDriveStreamSessionReady }) => {
+        const pub = getPublic() || {};
+        if (!pub.driveProxyStreamEnabled) return;
+        if (!(await isDriveConnected())) return;
+        if (isDriveStreamSessionReady()) return;
+        const token = await getDriveToken().catch(() => null);
+        if (token) {
+          await ensureDriveStreamSession(token, { timeoutMs: 3500 }).catch(() => {});
+        }
+      })
+      .catch(() => {});
     setTimeout(() => {
       flushQueue().catch((e) => {
         // 起動時 flushQueue 失敗は致命的ではない (オンライン復帰イベントで再試行)

@@ -382,6 +382,7 @@ export function putTrack(track, blob) {
     return new Promise((resolve, reject) => {
       tx.oncomplete = () => {
         if (cleanTrack && cleanTrack.id && blob) {
+          _markBlobKeyPresent(cleanTrack.id);
           putMemoryBlob(cleanTrack.id, blob);
         }
         if (cleanTrack) {
@@ -405,7 +406,10 @@ export function putTrack(track, blob) {
         if (blob) tx.objectStore("blobs").put({ id: stripped.id, blob });
         return new Promise((resolve, reject) => {
           tx.oncomplete = () => {
-            if (stripped && stripped.id && blob) putMemoryBlob(stripped.id, blob);
+            if (stripped && stripped.id && blob) {
+              _markBlobKeyPresent(stripped.id);
+              putMemoryBlob(stripped.id, blob);
+            }
             _cacheUpsertTracks([stripped]);
             notifyTrackUpdated(stripped, stripped);
             notifyLibraryMutated("track:put", stripped);
@@ -461,6 +465,7 @@ export function bulkPutTracks(items) {
     tx.oncomplete = () => {
       for (const item of items) {
         if (item && item.track && item.track.id && item.blob) {
+          _markBlobKeyPresent(item.track.id);
           putMemoryBlob(item.track.id, item.blob);
         }
       }
@@ -696,6 +701,44 @@ export function hasMemoryBlob(id) {
   return !id ? false : _memoryBlobCache.has(id);
 }
 
+// キャッシュ済み Blob ID の軽量メモリインデックス（初回 warmCachedBlobKeySet 後は hasCachedBlob が 0ms 同期判定）
+let _cachedBlobKeySet = null;
+let _warmBlobKeysPromise = null;
+
+function _markBlobKeyPresent(id) {
+  if (_cachedBlobKeySet && id) _cachedBlobKeySet.add(id);
+}
+function _markBlobKeyAbsent(id) {
+  if (_cachedBlobKeySet && id) _cachedBlobKeySet.delete(id);
+}
+
+export function hasCachedBlobSync(id) {
+  if (!id) return false;
+  if (hasMemoryBlob(id)) return true;
+  if (_cachedBlobKeySet !== null) return _cachedBlobKeySet.has(id);
+  return null;
+}
+
+export function warmCachedBlobKeySet() {
+  if (_cachedBlobKeySet !== null) return Promise.resolve(_cachedBlobKeySet);
+  if (_warmBlobKeysPromise) return _warmBlobKeysPromise;
+  _warmBlobKeysPromise = (async () => {
+    try {
+      const db = await openDb();
+      const store = db.transaction("blobs").objectStore("blobs");
+      if (typeof store.getAllKeys === "function") {
+        const keys = await txReq(store.getAllKeys());
+        _cachedBlobKeySet = new Set(Array.isArray(keys) ? keys : []);
+        return _cachedBlobKeySet;
+      }
+    } catch {}
+    return null;
+  })().finally(() => {
+    _warmBlobKeysPromise = null;
+  });
+  return _warmBlobKeysPromise;
+}
+
 /**
  * トラック本体（Blob）取得
  * @param {string} id
@@ -727,6 +770,7 @@ export async function getBlob(id, { signal = null } = {}) {
       console.warn("[library-db] 0バイト破損キャッシュを破棄します:", id);
       await deleteCachedBlob(id).catch(() => {});
     } else {
+      _markBlobKeyPresent(id);
       putMemoryBlob(id, row.blob);
       ensureTrackMetadataInBackground(id, row.blob);
       return row.blob;
@@ -754,7 +798,10 @@ export async function getBlob(id, { signal = null } = {}) {
             const tx = wdb.transaction("blobs", "readwrite");
             tx.objectStore("blobs").put({ id, blob });
             return new Promise((res, rej) => {
-              tx.oncomplete = () => res();
+              tx.oncomplete = () => {
+                _markBlobKeyPresent(id);
+                res();
+              };
               tx.onerror = () => rej(tx.error);
               tx.onabort = () => rej(tx.error);
             });
@@ -789,6 +836,7 @@ export async function saveBlob(id, blob) {
     tx.objectStore("blobs").put({ id, blob });
     return new Promise((res, rej) => {
       tx.oncomplete = () => {
+        _markBlobKeyPresent(id);
         putMemoryBlob(id, blob);
         res();
       };
@@ -807,6 +855,7 @@ export async function saveBlob(id, blob) {
 export async function hasCachedBlob(id) {
   if (!id) return false;
   if (hasMemoryBlob(id)) return true;
+  if (_cachedBlobKeySet !== null) return _cachedBlobKeySet.has(id);
   try {
     const db = await openDb();
     const count = await txReq(db.transaction("blobs").objectStore("blobs").count(id));
@@ -824,6 +873,7 @@ export async function hasCachedBlob(id) {
 export async function deleteCachedBlob(id) {
   if (!id) return false;
   _memoryBlobCache.delete(id);
+  _markBlobKeyAbsent(id);
   try {
     return await withWriteRetry(async () => {
       const db = await openDb();
@@ -1128,6 +1178,7 @@ export function deleteTrack(id, { recordTombstone: shouldRecordTombstone = true 
         let tombstoneSaved = true;
         if (id) {
           _memoryBlobCache.delete(id);
+          _markBlobKeyAbsent(id);
           _cacheDeleteTrackIds([id]);
           if (shouldRecordTombstone) {
             const tombRes = recordTombstone(id, "track");
@@ -1168,6 +1219,7 @@ export function bulkDeleteTracks(ids, { recordTombstone: shouldRecordTombstone =
       tx.oncomplete = () => {
         for (const id of validIds) {
           _memoryBlobCache.delete(id);
+          _markBlobKeyAbsent(id);
         }
         _cacheDeleteTrackIds(validIds);
         let allTombstonesSaved = true;
@@ -1398,6 +1450,7 @@ export function removeTrackFromAllPlaylists(trackId) {
  */
 export function wipeLibrary() {
   _memoryBlobCache.clear();
+  if (_cachedBlobKeySet) _cachedBlobKeySet.clear();
   clearTombstones();
   try {
     if (typeof localStorage !== "undefined") {
@@ -1446,6 +1499,13 @@ export async function clearDriveBlobCache() {
   for (const k of _memoryBlobCache.keys()) {
     if (typeof k === "string" && k.startsWith("gd-")) {
       _memoryBlobCache.delete(k);
+    }
+  }
+  if (_cachedBlobKeySet) {
+    for (const k of _cachedBlobKeySet) {
+      if (typeof k === "string" && k.startsWith("gd-")) {
+        _cachedBlobKeySet.delete(k);
+      }
     }
   }
   await openDb();
