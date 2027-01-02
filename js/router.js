@@ -168,6 +168,8 @@ export function getBackLabel(fallbackLabel = "戻る") {
       return "プレイヤー";
     case "settings":
       return "設定";
+    case "home":
+      return "ホーム";
     case "stats":
       return "統計";
     default:
@@ -642,6 +644,7 @@ function updateNavActive(name) {
   const effectiveRoute =
     (name === "album" || name === "artist" || name === "albums") ? "library" :
     (name === "playlist" || name === "playlist-add") ? "playlists" :
+    (name === "stats") ? "home" :
     name;
   if (_lastEffectiveRoute !== effectiveRoute) {
     _lastEffectiveRoute = effectiveRoute;

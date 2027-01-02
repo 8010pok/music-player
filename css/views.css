@@ -58,29 +58,28 @@
   }
 }
 
-/* アートワーク抽出色から生成される動的アンビエントオーロラ背景 */
+/* アートワーク抽出色から生成される動的アンビエント背景（GPU高負荷な巨大 filter:blur を廃止し、滑らかな多段 radial-gradient で 60/120fps を維持） */
 .player-ambient-bg {
   position: fixed;
-  inset: -40px;
+  inset: 0;
   pointer-events: none;
   z-index: 0;
-  opacity: 0.65;
-  background: radial-gradient(circle at 50% 28%, var(--ambient-color-1, rgba(250, 45, 85, 0.40)) 0%, var(--ambient-color-2, rgba(168, 85, 247, 0.25)) 40%, transparent 70%);
-  filter: blur(56px);
+  opacity: 0.72;
+  background:
+    radial-gradient(ellipse 92% 62% at 50% 22%, var(--ambient-color-1, rgba(250, 45, 72, 0.34)) 0%, var(--ambient-color-2, rgba(255, 94, 58, 0.16)) 46%, transparent 78%);
   transform: translateZ(0);
-  transition: opacity 0.8s ease, filter 0.8s ease;
+  transition: opacity 0.6s ease;
 }
 
-:root[data-theme="light"] .player-ambient-bg ,
+:root[data-theme="light"] .player-ambient-bg,
 :root[data-resolved-theme="light"] .player-ambient-bg {
-  opacity: 0.35;
-  filter: blur(64px);
+  opacity: 0.42;
 }
 
 @keyframes playerViewSlideUp {
   0% {
     opacity: 0;
-    transform: translateY(30px) scale(0.97);
+    transform: translateY(24px) scale(0.98);
   }
   100% {
     opacity: 1;
@@ -94,7 +93,6 @@
     animation: none !important;
   }
   .player-ambient-bg {
-    filter: blur(28px);
     transition: none;
   }
 }
@@ -103,7 +101,7 @@
 .player-drag-handle-wrap {
   width: 100%;
   max-width: 160px;
-  min-height: 36px;
+  min-height: 34px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -111,7 +109,7 @@
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-  margin: -6px auto 2px;
+  margin: -4px auto 0;
   padding: 8px 0;
   z-index: 2;
   border-radius: 999px;
@@ -125,17 +123,17 @@
 }
 
 .player-drag-handle {
-  width: 36px;
+  width: 38px;
   height: 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.30);
+  background: rgba(255, 255, 255, 0.28);
   transition: background 0.15s ease, transform 0.15s ease;
   pointer-events: none;
 }
 
-:root[data-theme="light"] .player-drag-handle ,
+:root[data-theme="light"] .player-drag-handle,
 :root[data-resolved-theme="light"] .player-drag-handle {
-  background: rgba(0, 0, 0, 0.22);
+  background: rgba(17, 17, 20, 0.20);
 }
 
 .player-drag-handle-wrap:hover .player-drag-handle {
@@ -143,9 +141,9 @@
   transform: scaleY(1.1);
 }
 
-:root[data-theme="light"] .player-drag-handle-wrap:hover .player-drag-handle ,
+:root[data-theme="light"] .player-drag-handle-wrap:hover .player-drag-handle,
 :root[data-resolved-theme="light"] .player-drag-handle-wrap:hover .player-drag-handle {
-  background: rgba(0, 0, 0, 0.38);
+  background: rgba(17, 17, 20, 0.36);
 }
 
 .player-view.is-dragging .player-drag-handle-wrap {
@@ -157,65 +155,51 @@
   z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   width: 100%;
   max-width: 480px;
-  padding: 0 0 6px;
+  padding: 0 4px 2px;
 }
 
-.player-dismiss-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 28px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--fg-muted);
-  border: none;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
+.player-dismiss-btn,
 .player-more-btn {
-  position: absolute;
-  right: 0;
-  top: 0;
-  width: 36px;
-  height: 28px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--fg);
-  border: none;
-  cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.10);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--fg);
+  border: 1px solid var(--border-glass);
+  cursor: pointer;
   font-size: 14px;
   font-weight: bold;
   letter-spacing: 1px;
-  transition: all 0.15s ease;
+  transition: transform 0.15s var(--ease-spring, ease), background 0.15s ease;
 }
 
 :root[data-theme="light"] .player-dismiss-btn,
 :root[data-resolved-theme="light"] .player-dismiss-btn,
-:root[data-theme="light"] .player-more-btn ,
+:root[data-theme="light"] .player-more-btn,
 :root[data-resolved-theme="light"] .player-more-btn {
-  background: rgba(0, 0, 0, 0.06);
+  background: rgba(255, 255, 255, 0.75);
+  box-shadow: 0 2px 8px rgba(15, 18, 28, 0.06);
 }
 
 .player-dismiss-btn:hover,
 .player-more-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.18);
   color: var(--fg);
-  transform: translateY(1px);
 }
 
 :root[data-theme="light"] .player-dismiss-btn:hover,
 :root[data-resolved-theme="light"] .player-dismiss-btn:hover,
-:root[data-theme="light"] .player-more-btn:hover ,
+:root[data-theme="light"] .player-more-btn:hover,
 :root[data-resolved-theme="light"] .player-more-btn:hover {
-  background: rgba(0, 0, 0, 0.12);
+  background: #ffffff;
 }
 
 .player-dismiss-btn:active,
@@ -230,37 +214,42 @@
 }
 
 .player-art-wrap {
-  position: relative; /* 歌詞オーバーレイ(absolute)の基準 */
+  position: relative;
   z-index: 1;
   width: min(320px, 80vw);
   aspect-ratio: 1 / 1;
-  border-radius: 22px;
+  border-radius: 26px;
   overflow: hidden;
   background: var(--bg-elev-2);
+  border: 1px solid var(--border-glass);
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.65), 0 6px 16px rgba(0, 0, 0, 0.28);
-  transition: transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.5s ease;
+  box-shadow: inset 0 1px 0 var(--glass-rim, rgba(255,255,255,0.22)), 0 26px 56px rgba(0, 0, 0, 0.56), 0 6px 18px rgba(0, 0, 0, 0.24);
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.45s ease;
 }
 .player-art-wrap::before {
-  content: "🎵";
+  content: "♪";
   position: absolute;
   font-size: 64px;
   color: var(--fg-muted);
-  opacity: 0.35;
+  opacity: 0.32;
   pointer-events: none;
   user-select: none;
   z-index: 0;
 }
-:root[data-theme="light"] .player-art-wrap ,
+:root[data-theme="light"] .player-art-wrap,
 :root[data-resolved-theme="light"] .player-art-wrap {
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.08);
+  box-shadow: inset 0 1px 0 #ffffff, 0 22px 48px rgba(15, 18, 28, 0.15), 0 4px 14px rgba(15, 18, 28, 0.08);
 }
 
 .player-art-wrap.is-paused {
-  transform: scale(0.86);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.40);
+  transform: scale(0.88);
+  box-shadow: inset 0 1px 0 var(--glass-rim, rgba(255,255,255,0.16)), 0 12px 26px rgba(0, 0, 0, 0.32);
+}
+:root[data-theme="light"] .player-art-wrap.is-paused,
+:root[data-resolved-theme="light"] .player-art-wrap.is-paused {
+  box-shadow: inset 0 1px 0 #ffffff, 0 10px 24px rgba(15, 18, 28, 0.10);
 }
 
 .player-art {
@@ -285,9 +274,9 @@
 
 .player-title {
   margin: 0;
-  font-size: 21px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
   line-height: 1.25;
   word-break: break-word;
 }
@@ -296,7 +285,7 @@
   margin: 4px 0 0;
   color: var(--accent);
   font-size: 15px;
-  font-weight: 500;
+  font-weight: 600;
   word-break: break-word;
 }
 .player-artist.is-clickable,
@@ -338,35 +327,34 @@
 .apple-audio-badge {
   display: inline-flex;
   align-items: center;
-  padding: 3px 12px;
+  padding: 3.5px 12px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
   max-width: 90vw;
   overflow: hidden;
   text-overflow: ellipsis;
-  background: rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.09);
   color: var(--fg);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid var(--border-glass);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   cursor: pointer;
   transition: background 0.15s, transform 0.1s, border-color 0.15s;
 }
-:root[data-theme="light"] .apple-audio-badge ,
+:root[data-theme="light"] .apple-audio-badge,
 :root[data-resolved-theme="light"] .apple-audio-badge {
-  background: rgba(0, 0, 0, 0.06);
-  border-color: rgba(0, 0, 0, 0.12);
+  background: rgba(15, 15, 25, 0.05);
+  border-color: rgba(15, 15, 25, 0.09);
 }
 .apple-audio-badge:hover {
-  background: rgba(255, 255, 255, 0.18);
-  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.16);
 }
-:root[data-theme="light"] .apple-audio-badge:hover ,
+:root[data-theme="light"] .apple-audio-badge:hover,
 :root[data-resolved-theme="light"] .apple-audio-badge:hover {
-  background: rgba(0, 0, 0, 0.12);
+  background: rgba(15, 15, 25, 0.10);
 }
 .apple-audio-badge:active {
   transform: scale(0.97);
@@ -377,23 +365,26 @@
   max-width: 480px;
 }
 
+/* 再生済み区間を --seek-pct でくっきり塗り分ける Apple Music / Coral スクラバー */
 .seek-bar {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 5px;
-  background: rgba(255, 255, 255, 0.18);
-  border-radius: 3px;
+  height: 6px;
+  background: linear-gradient(
+    to right,
+    var(--seek-fill, var(--accent)) 0%,
+    var(--seek-fill, var(--accent)) var(--seek-pct, 0%),
+    var(--seek-track, rgba(255, 255, 255, 0.16)) var(--seek-pct, 0%),
+    var(--seek-track, rgba(255, 255, 255, 0.16)) 100%
+  );
+  border-radius: 999px;
   outline: none;
   cursor: pointer;
   transition: height 0.15s ease;
 }
-:root[data-theme="light"] .seek-bar ,
-:root[data-resolved-theme="light"] .seek-bar {
-  background: rgba(0, 0, 0, 0.14);
-}
 .seek-bar:hover {
-  height: 7px;
+  height: 8px;
 }
 
 .seek-bar::-webkit-slider-thumb {
@@ -403,16 +394,16 @@
   height: 14px;
   background: #ffffff;
   border-radius: 50%;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
   cursor: pointer;
-  transition: transform 0.12s ease;
+  transition: transform 0.14s var(--ease-spring, ease);
 }
-:root[data-theme="light"] .seek-bar::-webkit-slider-thumb ,
+:root[data-theme="light"] .seek-bar::-webkit-slider-thumb,
 :root[data-resolved-theme="light"] .seek-bar::-webkit-slider-thumb {
-  background: #1d1d1f;
+  background: #111114;
 }
 .seek-bar:active::-webkit-slider-thumb {
-  transform: scale(1.3);
+  transform: scale(1.32);
 }
 
 .seek-bar::-moz-range-thumb {
@@ -420,24 +411,72 @@
   height: 14px;
   background: #ffffff;
   border-radius: 50%;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
   cursor: pointer;
   border: none;
-  transition: transform 0.12s ease;
+  transition: transform 0.14s var(--ease-spring, ease);
 }
-:root[data-theme="light"] .seek-bar::-moz-range-thumb ,
+:root[data-theme="light"] .seek-bar::-moz-range-thumb,
 :root[data-resolved-theme="light"] .seek-bar::-moz-range-thumb {
-  background: #1d1d1f;
+  background: #111114;
 }
 
 .seek-time {
   display: flex;
   justify-content: space-between;
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
-  font-weight: 500;
+  font-size: 11.5px;
+  font-weight: 600;
   color: var(--fg-muted);
-  margin-top: 5px;
+  margin-top: 6px;
+}
+
+/* スタジオ・詳細折りたたみドロワー */
+.player-studio-drawer {
+  width: 100%;
+  max-width: 480px;
+  margin-top: 2px;
+}
+
+.player-studio-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  background: transparent;
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.player-studio-summary::-webkit-details-marker {
+  display: none;
+}
+
+.player-studio-summary:hover,
+.player-studio-drawer[open] .player-studio-summary {
+  color: var(--fg);
+  background: var(--bg-card);
+}
+
+.player-studio-body {
+  margin-top: 10px;
+  padding: 14px;
+  border-radius: 20px;
+  background: var(--bg-card);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-glass);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
 }
 
 /* メインコントロール: 1行バー(シャッフル/前/再生/次/リピート)を中央寄せ */
@@ -1158,22 +1197,62 @@
 }
 
 /* ===== ライブラリビュー ===== */
+.library-header-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 4px 0 12px;
+}
 
-/* 「音源ファイルを追加」セクション（旧ドロップゾーンを置き換え） */
+.library-page-title {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.12;
+}
+
+.library-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.lib-sync-pill {
+  padding: 7px 13px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  background: var(--bg-card);
+  border: 1px solid var(--border-glass);
+  box-shadow: var(--shadow-sm);
+}
+
+/* 「音源ファイルを追加」ドロワー */
 .library-add {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   padding: 14px;
-  margin-bottom: 12px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  margin-bottom: 14px;
+  background: var(--bg-card);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-glass);
+  border-radius: 18px;
+  box-shadow: var(--shadow-sm);
+}
+
+.library-add[hidden] {
+  display: none !important;
 }
 
 .library-add-title {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--fg);
 }
 
@@ -1185,44 +1264,42 @@
 
 .library-add-buttons .btn,
 .library-add-buttons .btn-add-source {
-  min-height: 40px;
-  padding: 8px 10px;
-  font-size: 13px;
-  font-weight: 600;
+  min-height: 42px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  font-weight: 700;
   display: flex;
   align-items: center;
   justify-content: center;
   text-align: center;
-  border-radius: 8px;
+  border-radius: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   box-sizing: border-box;
-  transition: transform 0.12s ease, opacity 0.15s ease, background 0.15s ease;
+  transition: transform 0.14s var(--ease-spring, ease), opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease;
 }
 
+/* 落ち着いた統一カラートーン（原色ベタ塗りの乱立を排除） */
 .library-add-buttons .btn-add-gdrive {
   background: var(--accent-btn-bg, var(--accent));
   color: #ffffff;
   border: 1px solid var(--accent-btn-bg, var(--accent));
 }
 
-.library-add-buttons .btn-add-youtube {
-  background: #cc0000;
-  color: #ffffff;
-  border: 1px solid #cc0000;
-}
-
-.library-add-buttons .btn-add-bilibili {
-  background: #fb7299;
-  color: #ffffff;
-  border: 1px solid #fb7299;
-}
-
+.library-add-buttons .btn-add-youtube,
+.library-add-buttons .btn-add-bilibili,
 .library-add-buttons .btn-add-combined {
   background: var(--bg-elev-2);
   color: var(--fg);
   border: 1px solid var(--border);
+}
+
+.library-add-buttons .btn-add-youtube:hover,
+.library-add-buttons .btn-add-bilibili:hover,
+.library-add-buttons .btn-add-combined:hover {
+  background: var(--bg-elev-3);
+  border-color: var(--border-strong);
 }
 
 .library-add-buttons .btn:active,
@@ -1243,21 +1320,25 @@
   .library-add-buttons #btn-add-bilibili,
   .library-add-buttons .btn-add-combined,
   .library-add-buttons #btn-add-combined {
-    min-height: 38px;
+    min-height: 40px;
     font-size: 12px;
-    padding: 6px 8px;
+    padding: 6px 10px;
   }
 }
 
 .library-rescan-row {
-  margin-top: 6px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
 }
 .library-rescan-row .btn {
   font-size: 12px;
-  padding: 6px 10px;
+  padding: 6px 12px;
+  border-radius: 999px;
 }
 .rescan-progress {
   font-size: 11px;
@@ -1267,6 +1348,7 @@
 .library-toolbar {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-bottom: 10px;
 }
@@ -1274,18 +1356,23 @@
 .library-toolbar input[type="search"],
 .library-toolbar select {
   flex: 1 1 auto;
-  min-width: 100px;
+  min-width: 110px;
+  min-height: 38px;
+  border-radius: 12px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  padding: 7px 12px;
 }
 
 /* ===== クイックフィルタ・ピル（チップバー） ===== */
 .quick-filter-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   padding: 2px 2px 8px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
   scrollbar-width: none;
 }
 .quick-filter-bar::-webkit-scrollbar {
@@ -1296,16 +1383,16 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 12px;
+  padding: 6px 13px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--fg-muted);
-  background: var(--bg-elev);
+  background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 999px;
   cursor: pointer;
   user-select: none;
-  transition: all 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 0.16s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .quick-filter-chip:hover {
   color: var(--fg);
@@ -1319,12 +1406,11 @@
   color: #ffffff;
   background: var(--accent);
   border-color: var(--accent);
-  font-weight: 600;
-  box-shadow: 0 2px 10px rgba(250, 45, 85, 0.32);
+  box-shadow: 0 3px 12px rgba(var(--accent-rgb), 0.28);
 }
 
 .library-stats {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--fg-muted);
   margin-bottom: 8px;
 }
@@ -1340,14 +1426,23 @@
 
 .track-row {
   display: grid;
-  grid-template-columns: 40px 1fr auto;
-  gap: 10px;
+  grid-template-columns: 44px 1fr auto;
+  gap: 12px;
   align-items: center;
-  padding: 8px;
-  background: var(--bg-elev);
+  padding: 7px 10px;
+  background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  border-radius: 13px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.14s var(--ease-spring, ease);
+}
+
+.track-row:hover {
+  background: var(--bg-elev-2);
+}
+
+.track-row:active {
+  transform: scale(0.992);
 }
 
 /*
@@ -1355,36 +1450,37 @@
   4 列のグリッドに変更する（ハンドル / アート / 情報 / アクション）。
 */
 .track-row.is-manual {
-  grid-template-columns: 38px 40px 1fr auto;
+  grid-template-columns: 34px 44px 1fr auto;
 }
 
 .track-row.is-playing {
-  border-color: var(--accent);
-  background: var(--bg-elev-2);
+  border-color: rgba(var(--accent-rgb), 0.45);
+  background: var(--accent-soft);
 }
 
 .track-row.is-playing .track-title {
   color: var(--accent);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .track-row.is-disabled {
-  opacity: 0.5;
+  opacity: 0.48;
 }
 
-/* トラック行のアートワークコンテナ & Spotify風 EQ アニメーション */
+/* トラック行のアートワークコンテナ & EQ アニメーション */
 .track-art-wrap {
   position: relative;
-  width: 40px;
-  height: 40px;
-  border-radius: 6px;
+  width: 44px;
+  height: 44px;
+  border-radius: 9px;
   overflow: hidden;
   flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
 }
 .track-art-wrap .track-art {
   width: 100%;
   height: 100%;
-  border-radius: 6px;
+  border-radius: 9px;
 }
 
 .track-eq-indicator {
@@ -1395,20 +1491,20 @@
   align-items: flex-end;
   justify-content: center;
   gap: 2.5px;
-  padding-bottom: 8px;
-  border-radius: 6px;
+  padding-bottom: 9px;
+  border-radius: 9px;
   pointer-events: none;
 }
 .track-eq-bar {
   width: 3px;
-  background: var(--accent);
+  background: #ffffff;
   border-radius: 1.5px;
   transform-origin: bottom center;
   animation: eqBounce 0.75s ease-in-out infinite alternate;
 }
-.track-eq-bar:nth-child(1) { height: 16px; animation-duration: 0.60s; }
-.track-eq-bar:nth-child(2) { height: 22px; animation-duration: 0.85s; animation-delay: 0.15s; }
-.track-eq-bar:nth-child(3) { height: 14px; animation-duration: 0.70s; animation-delay: 0.30s; }
+.track-eq-bar:nth-child(1) { height: 15px; animation-duration: 0.60s; }
+.track-eq-bar:nth-child(2) { height: 21px; animation-duration: 0.85s; animation-delay: 0.15s; }
+.track-eq-bar:nth-child(3) { height: 13px; animation-duration: 0.70s; animation-delay: 0.30s; }
 
 @keyframes eqBounce {
   0% { transform: scaleY(0.2); }
@@ -1423,9 +1519,9 @@
 }
 
 .track-art {
-  width: 40px;
-  height: 40px;
-  border-radius: 6px;
+  width: 44px;
+  height: 44px;
+  border-radius: 9px;
   background: var(--bg-elev-2);
   object-fit: cover;
 }
@@ -1440,6 +1536,7 @@
   gap: 6px;
   min-width: 0;
   max-width: 100%;
+  font-size: 14px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -1455,7 +1552,8 @@
 }
 
 .track-sub {
-  font-size: 11px;
+  margin-top: 1px;
+  font-size: 11.5px;
   color: var(--fg-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -1464,20 +1562,18 @@
 
 .track-actions {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   align-items: center;
   flex-shrink: 0;
 }
 
-/* モバイル幅 (< 720px) ではインラインの5ボタンを隠して「•••」メニューへ集約し、曲名表示幅の圧潰と誤削除を防止 */
-@media (max-width: 719px) {
-  .track-actions [data-act="play-next"],
-  .track-actions [data-act="add-queue"],
-  .track-actions [data-act="edit"],
-  .track-actions [data-act="toggle"],
-  .track-actions [data-act="delete"] {
-    display: none;
-  }
+/* 全画面幅でインラインの5つの重複絵文字ボタンを隠し、「•••」メニューへすっきり集約 */
+.track-actions [data-act="play-next"],
+.track-actions [data-act="add-queue"],
+.track-actions [data-act="edit"],
+.track-actions [data-act="toggle"],
+.track-actions [data-act="delete"] {
+  display: none;
 }
 
 /* アーティスト一覧の五十音・アルファベット見出し */
@@ -3266,48 +3362,59 @@
 
 .album-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 14px;
-  padding: 4px 0 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 14px;
+  padding: 4px 0 20px;
 }
 
-@media (min-width: 600px) {
+@media (min-width: 560px) {
   .album-grid {
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-    gap: 18px;
+    grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+    gap: 22px 18px;
   }
 }
 
+/* Apple Music & Frosted Jewel-Case アルバムカード（枠線ノイズを廃してアートワークを主役に） */
 .album-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 10px;
+  gap: 7px;
+  background: transparent;
+  border: none;
+  border-radius: 16px;
+  padding: 0;
   cursor: pointer;
   user-select: none;
-  transition: transform 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  transition: transform 0.18s var(--ease-spring, ease);
+}
+
+#album-grid .album-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 215px;
 }
 
 .album-card:hover {
-  background: var(--bg-elev-2);
   transform: translateY(-2px);
-  box-shadow: var(--shadow);
 }
 
 .album-card:active {
-  transform: translateY(0);
+  transform: scale(0.975);
 }
 
 .album-card-art-wrap {
   position: relative;
   width: 100%;
   aspect-ratio: 1 / 1;
-  border-radius: 8px;
+  border-radius: 16px;
   overflow: hidden;
   background: var(--bg-elev-2);
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 var(--glass-rim, rgba(255,255,255,0.16)), var(--shadow-sm);
+  transition: box-shadow 0.2s ease;
+}
+
+.album-card:hover .album-card-art-wrap {
+  box-shadow: inset 0 1px 0 var(--glass-rim, rgba(255,255,255,0.22)), var(--shadow-card);
 }
 
 .album-card-art {
@@ -3330,11 +3437,13 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  padding: 0 2px;
 }
 
 .album-card-title {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3342,7 +3451,7 @@
 }
 
 .album-card-artist {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--fg-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -3350,7 +3459,7 @@
 }
 
 .album-card-meta {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--fg-dim);
   white-space: nowrap;
   overflow: hidden;
@@ -3361,7 +3470,7 @@
 .album-detail-view {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   padding-bottom: 24px;
 }
 
@@ -3377,13 +3486,13 @@
   gap: 4px;
   padding: 4px 10px 4px 6px;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--accent);
   background: transparent;
   border: none;
   border-radius: 8px;
   cursor: pointer;
-  transition: opacity 0.15s ease;
+  transition: opacity 0.15s ease, transform 0.15s var(--ease-spring, ease);
 }
 
 .album-nav-back-btn:hover {
@@ -3406,24 +3515,25 @@
   align-items: center;
   text-align: center;
   gap: 14px;
-  padding: 8px 0 4px;
+  padding: 6px 0 2px;
 }
 
 .album-detail-art-wrap {
-  width: min(220px, 60vw);
+  width: min(228px, 62vw);
   aspect-ratio: 1 / 1;
-  border-radius: 16px;
+  border-radius: 22px;
   overflow: hidden;
   background: var(--bg-elev-2);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45), 0 4px 12px rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--border-glass);
+  box-shadow: inset 0 1px 0 var(--glass-rim, rgba(255,255,255,0.2)), 0 20px 44px rgba(0, 0, 0, 0.42), 0 4px 12px rgba(0, 0, 0, 0.18);
   position: relative;
   cursor: pointer;
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease;
+  transition: transform 0.22s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)), box-shadow 0.22s ease;
 }
 
-:root[data-theme="light"] .album-detail-art-wrap ,
+:root[data-theme="light"] .album-detail-art-wrap,
 :root[data-resolved-theme="light"] .album-detail-art-wrap {
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
+  box-shadow: inset 0 1px 0 #ffffff, 0 18px 38px rgba(15, 18, 28, 0.13), 0 4px 10px rgba(15, 18, 28, 0.06);
 }
 
 .album-detail-art-wrap:hover {
@@ -3446,10 +3556,10 @@
   bottom: 0;
   left: 0;
   right: 0;
-  background: rgba(0, 0, 0, 0.65);
+  background: rgba(15, 15, 22, 0.68);
   color: #fff;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
   text-align: center;
   padding: 6px 4px;
   backdrop-filter: blur(8px);
@@ -3465,7 +3575,7 @@
 
 @media (hover: none) {
   .album-detail-art-badge {
-    opacity: 0.85;
+    opacity: 0;
   }
 }
 
@@ -3480,8 +3590,8 @@
 .album-detail-title {
   margin: 0;
   font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
+  font-weight: 800;
+  letter-spacing: -0.02em;
   line-height: 1.25;
   color: var(--fg);
   word-break: break-word;
@@ -3514,8 +3624,8 @@
   grid-template-columns: 1fr 1fr;
   gap: 12px;
   width: 100%;
-  max-width: 480px;
-  margin: 4px auto 8px;
+  max-width: 460px;
+  margin: 2px auto 0;
 }
 
 .album-action-btn {
@@ -3524,13 +3634,21 @@
   justify-content: center;
   gap: 8px;
   height: 44px;
-  border-radius: 12px;
-  font-size: 15px;
-  font-weight: 600;
-  border: none;
+  border-radius: 13px;
+  font-size: 14.5px;
+  font-weight: 700;
+  border: 1px solid var(--border);
   cursor: pointer;
   user-select: none;
-  transition: transform 0.12s ease, filter 0.15s ease, background 0.15s ease;
+  transition: transform 0.14s var(--ease-spring, ease), filter 0.15s ease, background 0.15s ease;
+}
+
+.album-action-btn.is-compact {
+  height: 38px;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: 11px;
+  padding: 0 10px;
 }
 
 .album-action-btn:active {
@@ -3538,27 +3656,76 @@
 }
 
 .album-action-btn .ic {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   fill: currentColor;
 }
 
-.album-action-btn.primary,
-.album-action-btn.secondary {
-  background: var(--bg-elev-2);
-  color: var(--accent);
+.album-action-btn.primary {
+  background: var(--accent-btn-bg, var(--accent));
+  border-color: var(--accent-btn-bg, var(--accent));
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(var(--accent-rgb), 0.25);
 }
 
-:root[data-theme="light"] .album-action-btn.primary,
-:root[data-resolved-theme="light"] .album-action-btn.primary,
-:root[data-theme="light"] .album-action-btn.secondary ,
+.album-action-btn.secondary {
+  background: var(--bg-card);
+  color: var(--fg);
+}
+
+:root[data-theme="light"] .album-action-btn.secondary,
 :root[data-resolved-theme="light"] .album-action-btn.secondary {
-  background: rgba(0, 0, 0, 0.05);
-  color: var(--accent);
+  background: var(--bg-elev);
+  color: var(--fg);
 }
 
 .album-action-btn:hover {
-  filter: brightness(1.1);
+  filter: brightness(1.06);
+}
+
+/* アルバム管理・編集の折りたたみドロワー（普段はすっきり1行に収納） */
+.album-tools-drawer {
+  width: 100%;
+  max-width: 460px;
+  margin: 0 auto 4px;
+}
+
+.album-tools-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  background: transparent;
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.album-tools-summary::-webkit-details-marker {
+  display: none;
+}
+
+.album-tools-summary:hover,
+.album-tools-drawer[open] .album-tools-summary {
+  color: var(--fg);
+  background: var(--bg-elev-2);
+}
+
+.album-tools-grid {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
 /* トラックリスト (Apple Music スタイル) */
@@ -3912,27 +4079,27 @@
   max-width: 100px;
 }
 
-/* ===== ライブラリ タブバー (Apple Music スタイル) ===== */
+/* ===== ライブラリ タブバー (Apple iOS セグメントコントロール) ===== */
 .library-tabs-bar {
   display: flex;
-  gap: 8px;
+  gap: 4px;
   padding: 4px;
   margin-bottom: 14px;
-  background: var(--bg-elev);
+  background: var(--bg-elev-2);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 13px;
 }
 
 .library-tab-btn {
   flex: 1;
-  padding: 8px 16px;
+  padding: 7px 14px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--fg-muted);
-  border-radius: 999px;
+  border-radius: 9.5px;
   text-align: center;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background 0.18s var(--ease-spring, ease), color 0.18s ease, box-shadow 0.18s ease, transform 0.14s ease;
   user-select: none;
 }
 
@@ -3940,10 +4107,20 @@
   color: var(--fg);
 }
 
+.library-tab-btn:active {
+  transform: scale(0.98);
+}
+
 .library-tab-btn.is-active {
-  background: var(--accent);
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(250, 45, 85, 0.35);
+  background: var(--bg-elev);
+  color: var(--fg);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22), inset 0 1px 0 var(--glass-rim, rgba(255,255,255,0.12));
+}
+:root[data-theme="light"] .library-tab-btn.is-active,
+:root[data-resolved-theme="light"] .library-tab-btn.is-active {
+  background: #ffffff;
+  color: var(--fg);
+  box-shadow: 0 2px 8px rgba(15, 18, 28, 0.09);
 }
 
 .library-tab-panel[hidden] {
@@ -3969,12 +4146,14 @@
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 10px 14px;
-  background: var(--bg-elev);
+  padding: 9px 13px;
+  background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 14px;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, transform 0.1s;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 68px;
+  transition: background 0.15s, border-color 0.15s, transform 0.14s var(--ease-spring, ease);
 }
 
 .artist-row:hover {
@@ -4692,37 +4871,43 @@
   fill: currentColor;
 }
 
-/* ライブラリ: 音楽を追加パネルの折りたたみトグル */
+/* ライブラリ: 音楽を追加パネルの折りたたみトグルピル */
 .lib-add-toggle-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: transparent;
-  border: none;
-  color: var(--fg-muted);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 4px 2px;
+  gap: 5px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(var(--accent-rgb), 0.25);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 7px 13px;
   cursor: pointer;
+  transition: transform 0.15s var(--ease-spring, ease), background 0.15s ease;
 }
-.lib-add-toggle-btn:hover {
-  color: var(--fg);
+.lib-add-toggle-btn:hover,
+.lib-add-toggle-btn.is-open {
+  background: var(--accent);
+  color: #ffffff;
+}
+.lib-add-toggle-btn:active {
+  transform: scale(0.95);
 }
 .lib-add-chevron {
   font-size: 11px;
-  opacity: 0.8;
+  opacity: 0.9;
 }
 
 /* スティッキー・ライブラリタブバー */
 .library-tabs-bar.is-sticky-tabs {
   position: sticky;
-  top: 0;
+  top: 4px;
   z-index: 18;
-  background: var(--bg);
-  padding-top: 4px;
-  padding-bottom: 4px;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: var(--bg-glass-strong, var(--bg-elev-2));
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  box-shadow: var(--shadow-sm);
 }
 
 /* 検索バー + クリアボタン + 検索履歴チップ */
@@ -5965,42 +6150,548 @@
 }
 
 
-.home-section {
-  margin: 22px 0 8px;
+/* =====================================================================
+   ホーム画面 (Apple Music & Frosted Jewel-Case Edition)
+   ===================================================================== */
+.home-page {
+  padding: 4px 2px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
 }
-.home-section-head {
+
+.home-top-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 2px 0;
+}
+
+.home-top-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.home-greeting {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--fg-muted);
+}
+
+.home-page-title {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.12;
+  margin: 0;
+}
+
+.home-top-actions {
   display: flex;
   align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.home-icon-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  background: var(--bg-card);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border: 1px solid var(--border-glass);
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.16s var(--ease-spring, ease), background 0.16s ease;
+}
+
+.home-icon-pill .ic {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+}
+
+.home-icon-pill:hover {
+  background: var(--bg-elev-2);
+}
+
+.home-icon-pill:active {
+  transform: scale(0.95);
+}
+
+/* セクション共通 */
+.home-section {
+  margin: 0;
+}
+
+.home-section-head {
+  display: flex;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
   margin: 0 0 12px;
 }
+
+.home-section-titles {
+  min-width: 0;
+}
+
 .home-section-title {
   font-size: 20px;
   font-weight: 800;
-  letter-spacing: 0.01em;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
   margin: 0;
 }
+
+.home-section-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.home-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .home-play-all {
-  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid rgba(var(--accent-rgb), 0.22);
+  border-radius: 999px;
+  padding: 6px 13px;
+  cursor: pointer;
+  transition: transform 0.15s var(--ease-spring, ease), background 0.15s ease;
+}
+
+.home-play-all .ic {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.home-play-all:hover {
+  background: rgba(var(--accent-rgb), 0.2);
+}
+
+.home-play-all:active {
+  transform: scale(0.96);
+}
+
+.home-more-link {
   font: inherit;
   font-size: 13px;
-  font-weight: 700;
-  color: var(--fg);
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 7px 14px;
+  font-weight: 600;
+  color: var(--accent);
+  padding: 4px 6px;
+  border-radius: 8px;
+  transition: opacity 0.15s ease;
+}
+
+.home-more-link:hover {
+  opacity: 0.8;
+}
+
+/* ===== 1. トップピック（Frosted Jewel-Case Hero Carousel） ===== */
+.home-hero-rail {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  padding: 2px 2px 10px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.home-hero-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.home-hero-card {
+  position: relative;
+  flex: 0 0 min(300px, 80vw);
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 18px 16px;
+  border-radius: 26px;
+  overflow: hidden;
   cursor: pointer;
+  user-select: none;
+  background: var(--hero-grad);
+  border: 1px solid var(--border-glass);
+  box-shadow: inset 0 1px 0 var(--glass-rim, rgba(255,255,255,0.22)), var(--shadow-card);
+  transition: transform 0.22s var(--ease-spring, ease), box-shadow 0.22s ease;
 }
-.home-play-all:active {
-  transform: scale(0.97);
+
+.home-hero-card:hover {
+  transform: translateY(-2px);
 }
+
+.home-hero-card:active {
+  transform: scale(0.982);
+}
+
+/* キュレーションカラー（ダークモード） */
+.home-hero-card.is-theme-coral {
+  --hero-grad: linear-gradient(145deg, rgba(244, 92, 67, 0.28) 0%, rgba(28, 22, 26, 0.92) 72%);
+}
+.home-hero-card.is-theme-azure {
+  --hero-grad: linear-gradient(145deg, rgba(64, 156, 255, 0.28) 0%, rgba(20, 25, 34, 0.92) 72%);
+}
+.home-hero-card.is-theme-amber {
+  --hero-grad: linear-gradient(145deg, rgba(255, 169, 77, 0.28) 0%, rgba(29, 25, 20, 0.92) 72%);
+}
+.home-hero-card.is-theme-mint {
+  --hero-grad: linear-gradient(145deg, rgba(52, 211, 153, 0.26) 0%, rgba(20, 28, 26, 0.92) 72%);
+}
+.home-hero-card.is-theme-rose {
+  --hero-grad: linear-gradient(145deg, rgba(250, 45, 72, 0.28) 0%, rgba(28, 20, 24, 0.92) 72%);
+}
+
+/* キュレーションカラー（ライトモード: パステルフロスト質感） */
+:root[data-theme="light"] .home-hero-card.is-theme-coral,
+:root[data-resolved-theme="light"] .home-hero-card.is-theme-coral {
+  --hero-grad: linear-gradient(145deg, rgba(255, 190, 168, 0.65) 0%, rgba(255, 255, 255, 0.92) 76%);
+}
+:root[data-theme="light"] .home-hero-card.is-theme-azure,
+:root[data-resolved-theme="light"] .home-hero-card.is-theme-azure {
+  --hero-grad: linear-gradient(145deg, rgba(168, 212, 255, 0.65) 0%, rgba(255, 255, 255, 0.92) 76%);
+}
+:root[data-theme="light"] .home-hero-card.is-theme-amber,
+:root[data-resolved-theme="light"] .home-hero-card.is-theme-amber {
+  --hero-grad: linear-gradient(145deg, rgba(255, 218, 150, 0.68) 0%, rgba(255, 255, 255, 0.92) 76%);
+}
+:root[data-theme="light"] .home-hero-card.is-theme-mint,
+:root[data-resolved-theme="light"] .home-hero-card.is-theme-mint {
+  --hero-grad: linear-gradient(145deg, rgba(176, 242, 202, 0.65) 0%, rgba(255, 255, 255, 0.92) 76%);
+}
+:root[data-theme="light"] .home-hero-card.is-theme-rose,
+:root[data-resolved-theme="light"] .home-hero-card.is-theme-rose {
+  --hero-grad: linear-gradient(145deg, rgba(255, 186, 200, 0.65) 0%, rgba(255, 255, 255, 0.92) 76%);
+}
+
+.home-hero-bg-art {
+  position: absolute;
+  inset: -16px;
+  background-size: cover;
+  background-position: center;
+  opacity: 0.16;
+  filter: blur(22px) saturate(150%);
+  transform: scale(1.08);
+  pointer-events: none;
+  z-index: 0;
+}
+:root[data-theme="light"] .home-hero-bg-art,
+:root[data-resolved-theme="light"] .home-hero-bg-art {
+  opacity: 0.22;
+}
+
+/* ジュエルケース（半透明スリーブ + ホログラムCDエッジ） */
+.home-hero-jewel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  align-self: center;
+  margin: 4px 0 2px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 14px 28px rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+:root[data-theme="light"] .home-hero-jewel,
+:root[data-resolved-theme="light"] .home-hero-jewel {
+  background: rgba(255, 255, 255, 0.62);
+  border-color: rgba(255, 255, 255, 0.92);
+  box-shadow: inset 0 1px 0 #ffffff, 0 12px 26px rgba(15, 18, 28, 0.11);
+}
+
+.home-hero-jewel-spine {
+  position: absolute;
+  left: 5px;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 999px;
+  background: linear-gradient(to bottom, rgba(255,255,255,0.55), rgba(255,255,255,0.12));
+}
+
+.home-hero-cover-wrap {
+  position: relative;
+  width: 146px;
+  height: 146px;
+  border-radius: 14px;
+  overflow: hidden;
+  z-index: 2;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+}
+
+.home-hero-cover {
+  width: 146px;
+  height: 146px;
+  object-fit: cover;
+  display: block;
+  background: var(--bg-elev-2);
+}
+
+/* ケース右端から覗くホログラフィックCD */
+.home-hero-cd {
+  width: 32px;
+  height: 124px;
+  margin-left: -14px;
+  border-radius: 0 999px 999px 0;
+  background: conic-gradient(
+    from 110deg at 0% 50%,
+    #e2e8f0 0deg,
+    #7dd3fc 42deg,
+    #f9a8d4 88deg,
+    #fde68a 135deg,
+    #86efac 180deg,
+    #93c5fd 230deg,
+    #f1f5f9 360deg
+  );
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  box-shadow: inset -2px 0 6px rgba(255, 255, 255, 0.55), 3px 4px 12px rgba(0, 0, 0, 0.18);
+  z-index: 1;
+  transition: transform 0.28s var(--ease-spring, ease);
+}
+
+.home-hero-card:hover .home-hero-cd,
+.home-hero-card.is-playing .home-hero-cd {
+  transform: translateX(5px);
+}
+
+.home-hero-body {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.home-hero-eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.home-hero-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home-hero-sub {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home-hero-footer {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.home-hero-meta {
+  font-size: 11px;
+  color: var(--fg-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home-hero-cta {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--fg);
+  color: var(--bg-base);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+}
+
+.home-hero-cta .ic {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+/* ===== 2. ステーション & ミックス ===== */
+.home-station-rail {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.home-station-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.home-station-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 15px 10px 11px;
+  border-radius: 18px;
+  background: var(--bg-card);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  text-align: left;
+  transition: transform 0.16s var(--ease-spring, ease), border-color 0.16s ease, background 0.16s ease;
+}
+
+.home-station-pill:hover {
+  background: var(--bg-elev-2);
+  border-color: var(--border-strong);
+}
+
+.home-station-pill:active {
+  transform: scale(0.96);
+}
+
+.home-station-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.home-station-pill.is-tone-azure .home-station-icon {
+  background: rgba(59, 130, 246, 0.14);
+  color: #3b82f6;
+}
+.home-station-pill.is-tone-amber .home-station-icon {
+  background: rgba(245, 158, 11, 0.15);
+  color: #d97706;
+}
+
+.home-station-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.home-station-title {
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.home-station-sub {
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+/* ===== 再生中ミニイコライザーオーバーレイ ===== */
+.home-now-eq {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  pointer-events: none;
+}
+
+.is-current .home-now-eq {
+  display: flex;
+}
+
+.home-eq-b {
+  display: block;
+  width: 3px;
+  height: 13px;
+  border-radius: 99px;
+  background: #ffffff;
+  transform-origin: bottom center;
+  transform: scaleY(0.35);
+}
+
+.is-playing .home-eq-b {
+  animation: eqBounce 0.72s ease-in-out infinite alternate;
+}
+.is-playing .home-eq-b:nth-child(2) {
+  height: 18px;
+  animation-duration: 0.56s;
+  animation-delay: 0.14s;
+}
+.is-playing .home-eq-b:nth-child(3) {
+  height: 11px;
+  animation-duration: 0.82s;
+  animation-delay: 0.26s;
+}
+
+/* ===== 3. クイック再開 (2×3 グリッド) ===== */
 .home-quick-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
+
+@media (min-width: 860px) {
+  .home-quick-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 .home-quick-card {
   display: flex;
   align-items: center;
@@ -6009,108 +6700,202 @@
   font: inherit;
   color: inherit;
   text-align: left;
-  background: var(--bg-elev);
+  background: var(--bg-card);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border);
   border-radius: 14px;
-  padding: 8px;
+  padding: 6px 10px 6px 6px;
+  box-shadow: var(--shadow-sm);
   cursor: pointer;
+  transition: transform 0.15s var(--ease-spring, ease), background 0.15s ease, border-color 0.15s ease;
 }
-.home-quick-card:active, .home-list-row:active {
-  transform: scale(0.985);
-}
-.home-quick-art {
-  flex: 0 0 52px;
-  width: 52px;
-  height: 52px;
-  object-fit: cover;
-  border-radius: 9px;
+
+.home-quick-card:hover {
   background: var(--bg-elev-2);
 }
-.home-quick-text, .home-list-text {
+
+.home-quick-card.is-current {
+  border-color: rgba(var(--accent-rgb), 0.45);
+  background: var(--accent-soft);
+}
+
+.home-quick-card:active,
+.home-list-row:active {
+  transform: scale(0.98);
+}
+
+.home-quick-art-wrap {
+  position: relative;
+  flex: 0 0 48px;
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.home-quick-art {
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+  display: block;
+  background: var(--bg-elev-2);
+}
+
+.home-quick-text,
+.home-list-text {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
-.home-quick-title, .home-list-title {
-  font-size: 14px;
+
+.home-quick-title,
+.home-list-title {
+  font-size: 13.5px;
   font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.home-quick-artist, .home-list-artist {
-  font-size: 12px;
+
+.is-current .home-quick-title,
+.is-current .home-list-title,
+.is-current .home-track-title {
+  color: var(--accent);
+}
+
+.home-quick-artist,
+.home-list-artist {
+  font-size: 11.5px;
   color: var(--fg-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.home-list-card {
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 6px;
+
+/* ===== 4. 最近よく聴く曲（Apple Music 風 3段横スナップ） ===== */
+.home-ranked-pager {
+  display: grid;
+  grid-template-rows: repeat(3, auto);
+  grid-auto-flow: column;
+  grid-auto-columns: min(320px, 86vw);
+  gap: 6px 14px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  padding: 2px 2px 8px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
 }
+
+.home-ranked-pager::-webkit-scrollbar {
+  display: none;
+}
+
 .home-list-row {
+  scroll-snap-align: start;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
   width: 100%;
+  min-width: 0;
   font: inherit;
   color: inherit;
   text-align: left;
-  background: none;
-  border: none;
-  border-radius: 12px;
-  padding: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 7px 11px 7px 9px;
   cursor: pointer;
+  transition: transform 0.15s var(--ease-spring, ease), background 0.15s ease;
 }
-.home-list-art {
-  flex: 0 0 52px;
-  width: 52px;
-  height: 52px;
-  object-fit: cover;
-  border-radius: 9px;
+
+.home-list-row:hover {
   background: var(--bg-elev-2);
 }
+
+.home-list-row.is-current {
+  border-color: rgba(var(--accent-rgb), 0.45);
+  background: var(--accent-soft);
+}
+
+.home-list-rank {
+  width: 18px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--fg-dim);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.home-list-art-wrap {
+  position: relative;
+  flex: 0 0 46px;
+  width: 46px;
+  height: 46px;
+  border-radius: 9px;
+  overflow: hidden;
+}
+
+.home-list-art {
+  width: 46px;
+  height: 46px;
+  object-fit: cover;
+  display: block;
+  background: var(--bg-elev-2);
+}
+
 .home-list-text {
   flex: 1;
 }
+
 .home-list-meta {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 4px;
+  gap: 3px;
 }
+
 .home-play-count {
-  font-size: 12px;
+  font-size: 11px;
+  font-weight: 600;
   color: var(--fg-muted);
 }
+
 .home-badge {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 800;
   letter-spacing: 0.04em;
-  color: #b8860b;
-  border: 1px solid rgba(217, 164, 65, 0.65);
-  background: rgba(217, 164, 65, 0.12);
+  color: #b47808;
+  border: 1px solid rgba(217, 164, 65, 0.55);
+  background: rgba(217, 164, 65, 0.14);
   border-radius: 6px;
-  padding: 2px 6px;
+  padding: 1.5px 6px;
 }
+:root:not([data-theme="light"]):not([data-resolved-theme="light"]) .home-badge {
+  color: #f3c458;
+}
+
+/* ===== 5. 横スクロール棚（おすすめ / アルバム / アーティスト / プレイリスト） ===== */
 .home-scroll-row {
   display: flex;
   gap: 14px;
   overflow-x: auto;
-  padding: 2px 2px 12px;
+  scroll-snap-type: x proximity;
+  padding: 2px 2px 10px;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
 }
+
 .home-scroll-row::-webkit-scrollbar {
   display: none;
 }
+
 .home-track-card {
   flex: 0 0 148px;
+  scroll-snap-align: start;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -6121,34 +6906,54 @@
   text-align: left;
   color: inherit;
   font: inherit;
+  transition: transform 0.16s var(--ease-spring, ease);
 }
+
+.home-track-card:active {
+  transform: scale(0.97);
+}
+
 .home-track-art-wrap {
   position: relative;
   display: block;
+  width: 148px;
+  height: 148px;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+  border: 1px solid var(--border);
 }
+
 .home-track-art-wrap .home-badge {
   position: absolute;
   left: 8px;
   bottom: 8px;
-  background: rgba(255, 252, 245, 0.92);
+  z-index: 2;
+  background: rgba(20, 20, 26, 0.82);
+  color: #f6cf6e;
+  border-color: rgba(246, 207, 110, 0.45);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
+
 .home-track-art {
-  width: 148px;
-  height: 148px;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
-  border-radius: 14px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-sm);
+  display: block;
+  background: var(--bg-elev-2);
 }
+
 .home-art-placeholder {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 32px;
+  font-size: 28px;
+  color: var(--fg-dim);
 }
+
 .home-track-title {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
   line-height: 1.3;
   display: -webkit-box;
@@ -6156,6 +6961,7 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
 .home-track-artist {
   font-size: 12px;
   color: var(--fg-muted);
@@ -6163,15 +6969,248 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
 .home-album-row .album-card {
-  flex: 0 0 148px;
+  flex: 0 0 152px;
+  scroll-snap-align: start;
 }
 
-.home-page {
-  padding: 8px 16px 24px;
+/* アーティスト円形カード */
+.home-artist-card {
+  flex: 0 0 112px;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+  padding: 2px;
+  transition: transform 0.16s var(--ease-spring, ease);
 }
-.home-page-title {
-  font-size: 24px;
+
+.home-artist-card:active {
+  transform: scale(0.95);
+}
+
+.home-artist-avatar-wrap {
+  width: 98px;
+  height: 98px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-sm);
+  background: var(--bg-elev-2);
+}
+
+.home-artist-avatar {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.home-artist-name {
+  width: 100%;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home-artist-meta {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+/* プレイリストカード */
+.home-pl-card {
+  flex: 0 0 148px;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: pointer;
+  transition: transform 0.16s var(--ease-spring, ease);
+}
+
+.home-pl-card:active {
+  transform: scale(0.97);
+}
+
+.home-pl-art-wrap {
+  position: relative;
+  width: 148px;
+  height: 148px;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  background: var(--bg-elev-2);
+}
+
+.home-pl-art {
+  width: 100%;
+  height: 100%;
+}
+
+.home-pl-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.home-pl-mosaic {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+
+.home-pl-play-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: rgba(18, 18, 24, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #ffffff;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.home-pl-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home-pl-meta {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+/* ===== 6. ライブラリ概要 & 統計フッターカード ===== */
+.home-overview-card {
+  padding: 18px;
+  border-radius: 22px;
+  background: var(--bg-card);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.home-overview-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 400px) {
+  .home-overview-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.home-stat-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 6px;
+  border-radius: 14px;
+  background: var(--bg-elev-2);
+}
+
+.home-stat-val {
+  font-size: 18px;
   font-weight: 800;
-  margin: 12px 0 4px;
+  letter-spacing: -0.02em;
+  color: var(--fg);
+}
+
+.home-stat-lbl {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.home-overview-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.home-overview-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  border-radius: 12px;
+}
+
+.home-overview-actions .btn .ic {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+}
+
+/* 空ライブラリ時のウェルカムカード */
+.home-empty-hero {
+  margin-top: 12px;
+  padding: 36px 22px;
+  border-radius: 26px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.home-empty-jewel {
+  display: flex;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: 22px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border-strong);
+  margin-bottom: 4px;
+}
+
+.home-empty-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.home-empty-desc {
+  margin: 0;
+  max-width: 360px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+}
+
+.home-empty-actions {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
 }

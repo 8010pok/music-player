@@ -131,8 +131,18 @@ export function initMiniPlayer() {
   nextBtn.addEventListener("click", (e) => { e.stopPropagation(); playNext(); });
 
   let lastTitleSig = "";
+  let lastMetaSig = "";
+  let lastSubText = "";
   let lastSubSig = "";
   let lastPlayStateSig = "";
+  let lastProgressRatio = "";
+  let lastArtSig = "";
+  let lastSleepCheckAt = 0;
+  let lastSleepRef = null;
+
+  const invalidateArtCache = () => {
+    lastArtSig = "";
+  };
 
   // 現在のルートと再生状態を追跡 (再生画面では同じ情報が大きく見えるのでミニプレイヤー非表示にする)
   const updateVisibility = () => {
@@ -156,26 +166,30 @@ export function initMiniPlayer() {
       }
     }
 
-    const isPlaceholderArtist = !track.artist
-      || track.artist === "(不明)"
-      || track.artist === "(不明アーティスト)"
-      || track.artist === "(Google Drive)";
-    const displayArtist = (!isPlaceholderArtist ? track.artist : (track.albumArtist || track.artist || "(不明)"));
-    const isPlaceholderAlbum = !track.album
-      || track.album === "(不明アルバム)"
-      || track.album === "(不明)"
-      || track.album === "Google Drive";
-    const displayAlbum = !isPlaceholderAlbum ? track.album : "";
-    const subText = [displayArtist, displayAlbum].filter(Boolean).join(" — ");
+    const metaSig = `${track.id || ""}|${track.artist || ""}|${track.albumArtist || ""}|${track.album || ""}`;
+    if (metaSig !== lastMetaSig) {
+      lastMetaSig = metaSig;
+      const isPlaceholderArtist = !track.artist
+        || track.artist === "(不明)"
+        || track.artist === "(不明アーティスト)"
+        || track.artist === "(Google Drive)";
+      const displayArtist = (!isPlaceholderArtist ? track.artist : (track.albumArtist || track.artist || "(不明)"));
+      const isPlaceholderAlbum = !track.album
+        || track.album === "(不明アルバム)"
+        || track.album === "(不明)"
+        || track.album === "Google Drive";
+      const displayAlbum = !isPlaceholderAlbum ? track.album : "";
+      lastSubText = [displayArtist, displayAlbum].filter(Boolean).join(" — ");
+    }
 
     const isLoading = !!(s.loadingTrackId && (!track || s.loadingTrackId === track.id));
-    const subSig = `${isLoading ? 1 : 0}|${subText}`;
+    const subSig = `${isLoading ? 1 : 0}|${lastSubText}`;
     if (subSig !== lastSubSig) {
       lastSubSig = subSig;
       if (isLoading) {
-        artistEl.innerHTML = `<span class="track-spinner"></span> ${escapeHtml(subText)}`;
+        artistEl.innerHTML = `<span class="track-spinner"></span> ${escapeHtml(lastSubText)}`;
       } else {
-        artistEl.textContent = subText;
+        artistEl.textContent = lastSubText;
       }
     }
 
@@ -190,20 +204,26 @@ export function initMiniPlayer() {
     const dur = s.duration || track.duration || 0;
     const cur = s.currentTime || 0;
     if (progressFill) {
-      progressFill.style.width = dur > 0 ? `${Math.min(100, (cur / dur) * 100)}%` : "0%";
+      const ratio = dur > 0 ? Math.max(0, Math.min(1, cur / dur)) : 0;
+      const ratioStr = ratio.toFixed(4);
+      if (ratioStr !== lastProgressRatio) {
+        lastProgressRatio = ratioStr;
+        progressFill.style.transform = `scaleX(${ratioStr})`;
+      }
     }
 
-    // スリープタイマー残り時間バッジ更新（読み取りのみ）
-    if (sleepBadge && typeof getSleepTimerState === "function") {
+    // スリープタイマー残り時間バッジ更新（1秒スロットル＋状態変化時のみ）
+    const now = Date.now();
+    if (sleepBadge && typeof getSleepTimerState === "function" && (s.sleepTimer !== lastSleepRef || now - lastSleepCheckAt >= 1000)) {
+      lastSleepRef = s.sleepTimer;
+      lastSleepCheckAt = now;
       try {
         const st = getSleepTimerState();
         if (st && st.active) {
-          if (st.mode === "end-of-track") {
-            sleepBadge.textContent = "🌙 曲終了時";
-          } else {
-            const mins = Math.max(1, Math.ceil((st.remainingSec || 0) / 60));
-            sleepBadge.textContent = `🌙 ${mins}分`;
-          }
+          const nextText = st.mode === "end-of-track"
+            ? "🌙 曲終了時"
+            : `🌙 ${Math.max(1, Math.ceil((st.remainingSec || 0) / 60))}分`;
+          if (sleepBadge.textContent !== nextText) sleepBadge.textContent = nextText;
           sleepBadge.hidden = false;
         } else {
           sleepBadge.hidden = true;
@@ -214,9 +234,14 @@ export function initMiniPlayer() {
     }
 
     // アートワーク（曲自身 ➔ キュー内の同一アルバム曲 ➔ デフォルトアイコンの順で解決）
-    const rawArt = getArtworkUrl(track) || resolveTrackArtworkFromQueue(track);
-    const artUrl = rawArt ? toAbsoluteUrl(rawArt) : toAbsoluteUrl(FALLBACK_ART_SRC);
-    if (artEl) {
+    const artMarker = track.artworkDataUrl
+      ? `d:${track.artworkDataUrl.length}:${track.artworkDataUrl.slice(-16)}`
+      : `u:${track.artworkUrl || ""}:b:${track.artworkBlob ? (track.artworkBlob.size || 1) : 0}`;
+    const artSig = `${track.id || ""}|${artMarker}`;
+    if (artEl && artSig !== lastArtSig) {
+      lastArtSig = artSig;
+      const rawArt = getArtworkUrl(track) || resolveTrackArtworkFromQueue(track);
+      const artUrl = rawArt ? toAbsoluteUrl(rawArt) : toAbsoluteUrl(FALLBACK_ART_SRC);
       if (artEl.src !== artUrl) {
         artEl.style.visibility = "visible";
         artEl.src = artUrl;
@@ -225,8 +250,8 @@ export function initMiniPlayer() {
   };
 
   appState.subscribe(["currentTrack", "isPlaying", "currentTime", "duration", "loadingTrackId", "sleepTimer"], updateVisibility);
-  window.addEventListener("music-player:track-updated", updateVisibility);
-  window.addEventListener("music-player:library-synced", updateVisibility);
+  window.addEventListener("music-player:track-updated", () => { invalidateArtCache(); updateVisibility(); });
+  window.addEventListener("music-player:library-synced", () => { invalidateArtCache(); updateVisibility(); });
   // ルート変更 (replaceState 含む) および画面復帰時にも追従
   window.addEventListener("music-player:route-changed", updateVisibility);
   window.addEventListener("hashchange", updateVisibility);

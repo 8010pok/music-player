@@ -1750,74 +1750,71 @@ function render() {
         </div>
       </div>
 
-      <!-- 再生モード表示（5 パターンを文言で明示） -->
-      <div class="playback-mode" id="playback-mode" aria-live="polite">再生モード: なし</div>
+      <!-- スタジオ・詳細パネル（普段はすっきり1行に収納し、再生中画面の視認性と余白を最大化） -->
+      <details class="player-studio-drawer" id="player-studio-drawer">
+        <summary class="player-studio-summary">
+          <span>🎛 スタジオ・速度・スクロブル詳細</span>
+        </summary>
+        <div class="player-studio-body">
+          <!-- 再生モード表示（5 パターンを文言で明示） -->
+          <div class="playback-mode" id="playback-mode" aria-live="polite">再生モード: なし</div>
 
-      <!-- Flacbox風 オーディオスペック表示 (画面下部) -->
-      <div class="flacbox-spec-card" id="flacbox-spec-card" hidden title="タップでオーディオ詳細を表示">
-        <div class="flacbox-badge" id="flacbox-badge">FLAC</div>
-        <div class="flacbox-info">
-          <div class="flacbox-quality" id="flacbox-quality">—</div>
-          <div class="flacbox-bitrate" id="flacbox-bitrate">—</div>
-        </div>
-        <span class="flacbox-arrow" aria-hidden="true">›</span>
-      </div>
+          <!-- Flacbox風 オーディオスペック表示 -->
+          <div class="flacbox-spec-card" id="flacbox-spec-card" hidden title="タップでオーディオ詳細を表示">
+            <div class="flacbox-badge" id="flacbox-badge">FLAC</div>
+            <div class="flacbox-info">
+              <div class="flacbox-quality" id="flacbox-quality">—</div>
+              <div class="flacbox-bitrate" id="flacbox-bitrate">—</div>
+            </div>
+            <span class="flacbox-arrow" aria-hidden="true">›</span>
+          </div>
 
-      <div class="scrobble-progress">
-        <div class="scrobble-progress-bar">
-          <div class="scrobble-progress-fill" id="scrobble-fill"></div>
-        </div>
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
-          <div class="scrobble-progress-label" id="scrobble-label" style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">スクロブル待機</div>
-          <button type="button" class="btn" id="btn-scrobble-fix" style="display: none; font-size: 10px; padding: 2px 7px; height: 22px; line-height: 1; white-space: nowrap; border-radius: 4px; background: rgba(255, 69, 58, 0.15); color: var(--danger); border: 1px solid var(--danger); cursor: pointer;" title="曲情報を編集して再スクロブル">✏️ 修正して再送信</button>
-        </div>
-      </div>
+          <div class="scrobble-progress">
+            <div class="scrobble-progress-bar">
+              <div class="scrobble-progress-fill" id="scrobble-fill"></div>
+            </div>
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+              <div class="scrobble-progress-label" id="scrobble-label" style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">スクロブル待機</div>
+              <button type="button" class="btn" id="btn-scrobble-fix" style="display: none; font-size: 10px; padding: 2px 7px; height: 22px; line-height: 1; white-space: nowrap; border-radius: 4px; background: rgba(255, 69, 58, 0.15); color: var(--danger); border: 1px solid var(--danger); cursor: pointer;" title="曲情報を編集して再スクロブル">✏️ 修正して再送信</button>
+            </div>
+          </div>
 
-      <div class="visualizer-wrap">
-        <div class="visualizer-meters" aria-hidden="true">
-          <div class="meter"><div class="meter-fill" id="rms-bar"></div></div>
-          <div class="meter"><div class="meter-fill" id="peak-bar"></div></div>
-        </div>
-        <canvas id="visualizer-canvas"></canvas>
-      </div>
+          <div class="visualizer-wrap">
+            <div class="visualizer-meters" aria-hidden="true">
+              <div class="meter"><div class="meter-fill" id="rms-bar"></div></div>
+              <div class="meter"><div class="meter-fill" id="peak-bar"></div></div>
+            </div>
+            <canvas id="visualizer-canvas"></canvas>
+          </div>
 
-      <!--
-        再生速度・ピッチ維持
-        - audio.playbackRate / audio.preservesPitch のみ操作するため、
-          AudioContext (createMediaElementSource) を使わない。
-        - これは enableAudioEffects=OFF でも動作し、iPhone のロック画面・
-          バックグラウンド再生にも影響しない安全な機能。
-      -->
-      <div class="playback-rate-wrap" id="rate-wrap">
-        <div class="rate-row">
-          <div class="rate-label">再生速度</div>
-          <input class="rate-slider" id="rate-slider" type="range" min="50" max="200" step="5" value="100" aria-label="再生速度" />
-          <div class="rate-value" id="rate-value">1.00x</div>
-        </div>
-        <div class="rate-quick">
-          <button class="btn-mini" data-rate="50">0.5x</button>
-          <button class="btn-mini" data-rate="75">0.75x</button>
-          <button class="btn-mini" data-rate="100">1x</button>
-          <button class="btn-mini" data-rate="125">1.25x</button>
-          <button class="btn-mini" data-rate="150">1.5x</button>
-          <button class="btn-mini" data-rate="200">2x</button>
-          <label class="pitch-preserve">
-            <input type="checkbox" id="pitch-chk" />
-            <span>ピッチ維持</span>
-          </label>
-        </div>
-      </div>
+          <!-- 再生速度・ピッチ維持 -->
+          <div class="playback-rate-wrap" id="rate-wrap">
+            <div class="rate-row">
+              <div class="rate-label">再生速度</div>
+              <input class="rate-slider" id="rate-slider" type="range" min="50" max="200" step="5" value="100" aria-label="再生速度" />
+              <div class="rate-value" id="rate-value">1.00x</div>
+            </div>
+            <div class="rate-quick">
+              <button class="btn-mini" data-rate="50">0.5x</button>
+              <button class="btn-mini" data-rate="75">0.75x</button>
+              <button class="btn-mini" data-rate="100">1x</button>
+              <button class="btn-mini" data-rate="125">1.25x</button>
+              <button class="btn-mini" data-rate="150">1.5x</button>
+              <button class="btn-mini" data-rate="200">2x</button>
+              <label class="pitch-preserve">
+                <input type="checkbox" id="pitch-chk" />
+                <span>ピッチ維持</span>
+              </label>
+            </div>
+          </div>
 
-      <!--
-        曲の情報 (トグル開閉)
-        - ボタンタップで「ファイル情報」「音声プロパティ」「メタデータ」を表示
-        - 再度タップで非表示
-        - 表示時は再生中ファイルの Blob を取り出して動的にパース (永続化なし)
-      -->
-      <div class="track-info-wrap" id="track-info-wrap">
-        <button class="btn-info-toggle" id="btn-info-toggle" aria-expanded="false" aria-controls="track-info-body">ℹ 曲の情報 ▼</button>
-        <div class="track-info-body" id="track-info-body" hidden></div>
-      </div>
+          <!-- 曲の情報 (トグル開閉) -->
+          <div class="track-info-wrap" id="track-info-wrap">
+            <button class="btn-info-toggle" id="btn-info-toggle" aria-expanded="false" aria-controls="track-info-body">ℹ 曲の情報 ▼</button>
+            <div class="track-info-body" id="track-info-body" hidden></div>
+          </div>
+        </div>
+      </details>
 
       <!-- 再生待ちキュー (Up Next) ドロワー -->
       <div class="player-queue-drawer" id="player-queue-drawer" hidden aria-hidden="true">
@@ -1898,6 +1895,7 @@ function collectRefs(root) {
     flacboxBadge: root.querySelector("#flacbox-badge"),
     flacboxQuality: root.querySelector("#flacbox-quality"),
     flacboxBitrate: root.querySelector("#flacbox-bitrate"),
+    studioDrawer: root.querySelector("#player-studio-drawer"),
   };
 }
 
@@ -2100,6 +2098,10 @@ async function updateAudioQualityDisplay(refs, t) {
 function updateUI(refs, s) {
   const t = s.currentTrack;
   if (!t) {
+    refs._lastTrackVisualSig = "";
+    refs._lastCurText = "";
+    refs._lastDurText = "";
+    refs._lastSeekVal = -1;
     refs.title.textContent = "再生中の曲はありません";
     refs.artist.textContent = "ライブラリから曲を選んでください";
     refs.artist.classList.remove("is-clickable");
@@ -2112,6 +2114,7 @@ function updateUI(refs, s) {
     refs.playBtn.classList.remove("is-playing");
     refs.playBtn.setAttribute("aria-label", "再生");
     refs.seekBar.value = 0;
+    refs.seekBar.style.setProperty("--seek-pct", "0%");
     refs.tCur.textContent = "0:00";
     refs.tDur.textContent = "0:00";
     refs.scrobbleFill.style.width = "0%";
@@ -2148,59 +2151,67 @@ function updateUI(refs, s) {
 
   // ★ 新曲の Track データのみから値を決定（前曲の state をフォールバック値にしない）
   const shift = (typeof t.keyShift === "number" && !isNaN(t.keyShift)) ? t.keyShift : 0;
-  if (refs.keyBadge) {
-    if (shift !== 0) {
-      refs.keyBadge.textContent = shift > 0 ? `♯${shift}` : `♭${Math.abs(shift)}`;
-      refs.keyBadge.style.display = "inline-flex";
-      refs.keyBadge.title = `キー変更中: ${shift > 0 ? "+" : ""}${shift} 半音（タップで調整）`;
-    } else {
-      refs.keyBadge.style.display = "none";
-    }
-  }
-  const isPlaceholderArtist = !t.artist
-    || t.artist === "(不明)"
-    || t.artist === "(不明アーティスト)"
-    || t.artist === "(Google Drive)";
-  const displayArtist = (!isPlaceholderArtist ? t.artist : (t.albumArtist || t.artist || "(不明)"));
-  const hasArtist = !!(displayArtist && displayArtist !== "(不明)" && displayArtist !== "(不明アーティスト)" && displayArtist !== "(Google Drive)");
-  refs.artist.textContent = displayArtist;
-  refs.artist.classList.toggle("is-clickable", hasArtist);
-  if (hasArtist) {
-    refs.artist.setAttribute("title", "タップでアーティスト詳細へ");
-  } else {
-    refs.artist.removeAttribute("title");
-  }
+  const artMarker = t.artworkDataUrl
+    ? `d:${t.artworkDataUrl.length}:${t.artworkDataUrl.slice(-16)}`
+    : `u:${t.artworkUrl || ""}:b:${t.artworkBlob ? (t.artworkBlob.size || 1) : 0}`;
+  const visualSig = `${t.id || ""}|${t.artist || ""}|${t.albumArtist || ""}|${t.album || ""}|${shift}|${artMarker}|${(s.queue || []).length}`;
 
-  const displayAlbum = (t.album && t.album !== "(不明アルバム)") ? t.album : "";
-  const hasAlbum = !!displayAlbum;
-  refs.album.textContent = displayAlbum;
-  refs.album.classList.toggle("is-clickable", hasAlbum);
-  if (hasAlbum) {
-    refs.album.setAttribute("title", "タップでアルバム詳細へ");
-  } else {
-    refs.album.removeAttribute("title");
+  if (refs._lastTrackVisualSig !== visualSig) {
+    refs._lastTrackVisualSig = visualSig;
+    if (refs.keyBadge) {
+      if (shift !== 0) {
+        refs.keyBadge.textContent = shift > 0 ? `♯${shift}` : `♭${Math.abs(shift)}`;
+        refs.keyBadge.style.display = "inline-flex";
+        refs.keyBadge.title = `キー変更中: ${shift > 0 ? "+" : ""}${shift} 半音（タップで調整）`;
+      } else {
+        refs.keyBadge.style.display = "none";
+      }
+    }
+    const isPlaceholderArtist = !t.artist
+      || t.artist === "(不明)"
+      || t.artist === "(不明アーティスト)"
+      || t.artist === "(Google Drive)";
+    const displayArtist = (!isPlaceholderArtist ? t.artist : (t.albumArtist || t.artist || "(不明)"));
+    const hasArtist = !!(displayArtist && displayArtist !== "(不明)" && displayArtist !== "(不明アーティスト)" && displayArtist !== "(Google Drive)");
+    refs.artist.textContent = displayArtist;
+    refs.artist.classList.toggle("is-clickable", hasArtist);
+    if (hasArtist) {
+      refs.artist.setAttribute("title", "タップでアーティスト詳細へ");
+    } else {
+      refs.artist.removeAttribute("title");
+    }
+
+    const displayAlbum = (t.album && t.album !== "(不明アルバム)") ? t.album : "";
+    const hasAlbum = !!displayAlbum;
+    refs.album.textContent = displayAlbum;
+    refs.album.classList.toggle("is-clickable", hasAlbum);
+    if (hasAlbum) {
+      refs.album.setAttribute("title", "タップでアルバム詳細へ");
+    } else {
+      refs.album.removeAttribute("title");
+    }
+
+    // アートワーク URL は ID キャッシュ経由で取得（曲自身 ➔ キュー内の同一アルバム曲 ➔ デフォルトアイコン）
+    const resolvedArt = getArtworkUrl(t) || resolveTrackArtworkFromQueue(t);
+    const artUrl = resolvedArt ? toAbsoluteUrl(resolvedArt) : toAbsoluteUrl("icons/icon-512.png");
+    if (artUrl) {
+      if (refs.art.src !== artUrl) {
+        refs.art.style.visibility = "visible";
+        refs.art.src = artUrl;
+      }
+    } else {
+      refs.art.removeAttribute("src");
+      refs.art.style.visibility = "hidden";
+    }
+
+    // アートワーク色による動的アンビエントオーロラ背景の更新
+    updateAmbientColor(refs, artUrl);
   }
 
   if (refs._lastQualityTrackId !== t.id) {
     refs._lastQualityTrackId = t.id;
     updateAudioQualityDisplay(refs, t);
   }
-
-  // アートワーク URL は ID キャッシュ経由で取得（曲自身 ➔ キュー内の同一アルバム曲 ➔ デフォルトアイコン）
-  const resolvedArt = getArtworkUrl(t) || resolveTrackArtworkFromQueue(t);
-  const artUrl = resolvedArt ? toAbsoluteUrl(resolvedArt) : toAbsoluteUrl("icons/icon-512.png");
-  if (artUrl) {
-    if (refs.art.src !== artUrl) {
-      refs.art.style.visibility = "visible";
-      refs.art.src = artUrl;
-    }
-  } else {
-    refs.art.removeAttribute("src");
-    refs.art.style.visibility = "hidden";
-  }
-
-  // アートワーク色による動的アンビエントオーロラ背景の更新
-  updateAmbientColor(refs, artUrl);
 
   // loading / playing 状態の厳密な整合
   const isLoading = !!(s.loadingTrackId && (!t || s.loadingTrackId === t.id));
@@ -2218,18 +2229,29 @@ function updateUI(refs, s) {
   const dur = s.duration || 0;
   const cur = s.currentTime || 0;
   if (!isSeeking) {
-    refs.tCur.textContent = formatTime(cur);
+    const curText = formatTime(cur);
+    if (refs._lastCurText !== curText) {
+      refs._lastCurText = curText;
+      refs.tCur.textContent = curText;
+    }
   }
   const remaining = Math.max(0, dur - cur);
-  refs.tDur.textContent = dur > 0
+  const durText = dur > 0
     ? (isTotalDurationMode() ? formatTime(dur) : `-${formatTime(remaining)}`)
     : "0:00";
+  if (refs._lastDurText !== durText) {
+    refs._lastDurText = durText;
+    refs.tDur.textContent = durText;
+  }
   if (!isSeeking && document.activeElement !== refs.seekBar) {
     // duration 未確定(0)の曲では前曲のスライダ位置が視覚的に残らないよう 0 にリセットする
     //   (duration 確定後は通常どおり経過比率を反映)。
     const val = dur > 0 ? Math.floor((cur / dur) * 1000) : 0;
-    refs.seekBar.value = val;
-    refs.seekBar.style.setProperty("--seek-pct", `${Math.max(0, Math.min(100, val / 10))}%`);
+    if (refs._lastSeekVal !== val) {
+      refs._lastSeekVal = val;
+      refs.seekBar.value = val;
+      refs.seekBar.style.setProperty("--seek-pct", `${Math.max(0, Math.min(100, val / 10))}%`);
+    }
   }
 
   refs.scrobbleFill.style.width = `${Math.round((s.scrobbleProgress || 0) * 100)}%`;
@@ -2260,6 +2282,7 @@ function updateUI(refs, s) {
           ? `Last.fm 拒否: ${s.scrobbleReason}`
           : "Last.fm に拒否されました (アーティスト名確認)";
         if (refs.scrobbleFixBtn) refs.scrobbleFixBtn.style.display = "inline-flex";
+        if (refs.studioDrawer && !refs.studioDrawer.open) refs.studioDrawer.open = true;
         break;
       case "auth_error":
         refs.scrobbleLabel.textContent = s.scrobbleReason

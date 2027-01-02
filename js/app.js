@@ -45,6 +45,7 @@ async function loadView(name) {
     case "playlist":     return import("./ui/view-playlist.js");
     case "playlist-add": return import("./ui/view-playlist-add.js");
     case "home":         return import("./ui/view-home.js");
+    case "stats":        return import("./ui/view-stats.js");
     case "settings":     return import("./ui/view-settings.js");
   }
 }
@@ -183,7 +184,7 @@ async function main() {
     document.documentElement.dataset.resolvedTheme = resolved;
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute("content", resolved === "light" ? "#f5f5f7" : "#0a0b10");
+      metaTheme.setAttribute("content", resolved === "light" ? "#f7f7fa" : "#0b0b0f");
     }
   };
   syncResolvedTheme(pub.theme || "system");
@@ -325,9 +326,9 @@ async function main() {
     const m = await loadView("home");
     return m.mount(root);
   });
-  register("stats", async () => {
-    // 統計画面は廃止。古いリンクはホームへ
-    go("home", {}, { replace: true });
+  register("stats", async (root) => {
+    const m = await loadView("stats");
+    return m.mount(root);
   });
   register("settings", async (root) => {
     const m = await loadView("settings");
@@ -518,6 +519,9 @@ async function main() {
     console.warn("[app] 統計サービス読込失敗(統計は無効化)", e);
   }
   const statsPill = document.getElementById("stats-progress-pill");
+  if (statsPill) {
+    statsPill.addEventListener("click", () => go("stats"));
+  }
   if (statsService && statsPill) {
     statsService.subscribe((s) => {
       if (s.status === "fetching") {

@@ -62,7 +62,12 @@ const LIB_ADD_COLLAPSED_KEY = "music_player_lib_add_collapsed";
 const SEARCH_HISTORY_KEY = "music_player_search_history";
 
 function isLibAddCollapsed() {
-  try { return localStorage.getItem(LIB_ADD_COLLAPSED_KEY) === "1"; } catch { return false; }
+  try {
+    const v = localStorage.getItem(LIB_ADD_COLLAPSED_KEY);
+    return v === null ? true : v === "1";
+  } catch {
+    return true;
+  }
 }
 function setLibAddCollapsed(val) {
   try { localStorage.setItem(LIB_ADD_COLLAPSED_KEY, val ? "1" : "0"); } catch {}
@@ -222,12 +227,20 @@ export async function mount(root) {
     toast("ライブラリの読込に失敗しました。画面を開き直してください", "err");
   }
 
-  // 「音楽を追加」パネルの折りたたみ切替
+  // 「音楽を追加」パネルの折りたたみ切替（曲0件時は初回でも自動で開いて導線を明示）
   if (refs.addToggleBtn && refs.addBody) {
+    if (tracksCache.length === 0 && refs.addBody.hidden) {
+      refs.addBody.hidden = false;
+      refs.addToggleBtn.classList.add("is-open");
+      refs.addToggleBtn.setAttribute("aria-expanded", "true");
+      const arrow0 = refs.addToggleBtn.querySelector(".lib-add-chevron");
+      if (arrow0) arrow0.textContent = "▴";
+    }
     refs.addToggleBtn.addEventListener("click", () => {
       const nextCollapsed = !refs.addBody.hidden;
       refs.addBody.hidden = nextCollapsed;
       setLibAddCollapsed(nextCollapsed);
+      refs.addToggleBtn.classList.toggle("is-open", !nextCollapsed);
       refs.addToggleBtn.setAttribute("aria-expanded", String(!nextCollapsed));
       const arrow = refs.addToggleBtn.querySelector(".lib-add-chevron");
       if (arrow) arrow.textContent = nextCollapsed ? "▾" : "▴";
@@ -935,43 +948,42 @@ function render() {
       <!-- 「現在再生中のプレイリスト」バナー -->
       <div class="now-playing-from" id="np-banner" hidden></div>
 
-      <!-- 上部ヘッダー & 設定を同期 (別枠) -->
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-        <h2 style="margin: 0; font-size: 20px; font-weight: 700;">ライブラリ</h2>
-        <!-- 設定を同期 (別枠) -->
-        <button class="btn" id="btn-sync-quick" style="font-weight: 600; font-size: 12px; padding: 5px 12px; border-color: var(--accent); color: var(--accent); background: rgba(var(--accent-rgb, 79, 140, 255), 0.08);" title="iPad ↔ iPhone 端末間同期 (Google Drive で変更内容を反映)">
-          🔄 端末間同期
-        </button>
-      </div>
-
-      <!-- 音源追加領域（折りたたみ対応・3つの項目にすっきり集約） -->
-      <div class="library-add" style="margin-bottom: 12px; padding: 8px 12px;">
-        <div class="library-add-header" style="display: flex; justify-content: space-between; align-items: center;">
-          <button type="button" class="lib-add-toggle-btn" id="btn-lib-add-toggle" aria-expanded="${!addCollapsed}" aria-controls="lib-add-body">
-            <span>＋ 音楽を追加</span>
+      <!-- 上部ヘッダー: タイトル + 追加 / 同期ピル -->
+      <div class="library-header-bar">
+        <h2 class="library-page-title">ライブラリ</h2>
+        <div class="library-header-actions">
+          <button type="button" class="lib-add-toggle-btn ${!addCollapsed ? "is-open" : ""}" id="btn-lib-add-toggle" aria-expanded="${!addCollapsed}" aria-controls="lib-add-body">
+            <span>＋ 追加</span>
             <span class="lib-add-chevron" aria-hidden="true">${addCollapsed ? "▾" : "▴"}</span>
           </button>
-          <button class="btn" id="btn-rescan-meta" style="font-size: 11px; padding: 2px 8px;" title="保存済み全曲のファイルを再パースしてメタデータを更新">
-            📋 メタ再スキャン
+          <button class="btn lib-sync-pill" id="btn-sync-quick" title="iPad ↔ iPhone 端末間同期 (Google Drive で変更内容を反映)">
+            🔄 同期
           </button>
         </div>
-        <div id="lib-add-body" class="library-add-body" ${addCollapsed ? "hidden" : ""}>
-          <div class="library-add-buttons" style="margin-top: 8px;">
-            <button class="btn btn-add-source btn-add-gdrive primary" id="btn-add-gdrive" title="Google Drive から曲やフォルダを一括追加">☁ Google Drive</button>
-            <button class="btn btn-add-source btn-add-youtube" id="btn-add-youtube" title="YouTubeのリンクから音源をダウンロードしてGoogle Drive/端末に保存">▶ YouTubeから保存</button>
-            <button class="btn btn-add-source btn-add-bilibili" id="btn-add-bilibili" title="Bilibiliのリンクから無変換M4A音源をダウンロードしてGoogle Drive/端末に保存">📺 Bilibili M4A</button>
-            <button class="btn btn-add-source btn-add-combined" id="btn-add-combined" title="端末内の音源ファイル・フォルダを追加">📁 端末から追加</button>
-          </div>
+      </div>
+
+      <!-- 音源追加ドロワー（デフォルト折りたたみ・開いた時のみ表示） -->
+      <div id="lib-add-body" class="library-add library-add-body" ${addCollapsed ? "hidden" : ""}>
+        <div class="library-add-buttons">
+          <button class="btn btn-add-source btn-add-gdrive primary" id="btn-add-gdrive" title="Google Drive から曲やフォルダを一括追加">☁ Google Drive</button>
+          <button class="btn btn-add-source btn-add-youtube" id="btn-add-youtube" title="YouTubeのリンクから音源をダウンロードしてGoogle Drive/端末に保存">▶ YouTube保存</button>
+          <button class="btn btn-add-source btn-add-bilibili" id="btn-add-bilibili" title="Bilibiliのリンクから無変換M4A音源をダウンロードしてGoogle Drive/端末に保存">📺 Bilibili M4A</button>
+          <button class="btn btn-add-source btn-add-combined" id="btn-add-combined" title="端末内の音源ファイル・フォルダを追加">📁 端末ファイル</button>
+        </div>
+        <div class="library-rescan-row">
+          <button class="btn" id="btn-rescan-meta" title="保存済み全曲のファイルを再パースしてメタデータを更新">
+            📋 メタデータ再スキャン
+          </button>
           <span id="rescan-progress" class="rescan-progress"></span>
         </div>
-        <input type="file" id="file-input" multiple
-               accept=".mp3,.m4a,.m4b,.aac,.mp4,.flac,.ogg,.oga,.opus,.wav,.webm,audio/*"
-               style="display:none" />
-        <input type="file" id="folder-input" multiple webkitdirectory directory
-               style="display:none" />
-        <input type="file" id="video-input" accept="video/*,.mp4,.mov,.webm,.m4v,.avi,.mkv"
-               style="display:none" />
       </div>
+      <input type="file" id="file-input" multiple
+             accept=".mp3,.m4a,.m4b,.aac,.mp4,.flac,.ogg,.oga,.opus,.wav,.webm,audio/*"
+             style="display:none" />
+      <input type="file" id="folder-input" multiple webkitdirectory directory
+             style="display:none" />
+      <input type="file" id="video-input" accept="video/*,.mp4,.mov,.webm,.m4v,.avi,.mkv"
+             style="display:none" />
 
       <!-- Apple Music スタイル ライブラリタブ (スティッキー固定対応) -->
       <div class="library-tabs-bar is-sticky-tabs" role="tablist" aria-label="ライブラリ表示切替">

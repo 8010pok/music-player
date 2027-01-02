@@ -1,10 +1,10 @@
 /**
  * test-pwa-version-and-update.mjs
  *
- * 1. 画面表示バージョンが 1.17.35
- * 2. package.json が 1.17.35
- * 3. sw.js が v1.17.35
- * 4. 診断 appVersion が 1.17.35
+ * 1. 画面表示バージョンが 1.17.36
+ * 2. package.json が 1.17.36
+ * 3. sw.js が v1.17.36
+ * 4. 診断 appVersion が 1.17.36
  * 5. 古い 1.11.19 以下の表示用ハードコードが残っていない
  * 6. 更新ボタンが registration.update() を呼ぶ
  * 7. controllerchange で reload は最大1回
@@ -35,23 +35,23 @@ function test(name, fn) {
 
 console.log("=== 1. バージョン定義の一元化と完全一致 ===");
 
-test("js/version.js: APP_VERSION が 1.17.35、CACHE_VERSION が v1.17.35 であること", async () => {
+test("js/version.js: APP_VERSION が 1.17.36、CACHE_VERSION が v1.17.36 であること", async () => {
   const { APP_VERSION, CACHE_VERSION } = await import("../js/version.js");
-  strictEqual(APP_VERSION, "1.17.35", "APP_VERSION must be 1.17.35");
-  strictEqual(CACHE_VERSION, "v1.17.35", "CACHE_VERSION must be v1.17.35");
+  strictEqual(APP_VERSION, "1.17.36", "APP_VERSION must be 1.17.36");
+  strictEqual(CACHE_VERSION, "v1.17.36", "CACHE_VERSION must be v1.17.36");
 });
 
-test("package.json: version が 1.17.35 と完全一致すること", () => {
+test("package.json: version が 1.17.36 と完全一致すること", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "../package.json"), "utf-8"));
-  strictEqual(pkg.version, "1.17.35", "package.json version must be 1.17.35");
+  strictEqual(pkg.version, "1.17.36", "package.json version must be 1.17.36");
 });
 
-test("sw.js: CACHE_VERSION が v1.17.35 と完全一致すること", () => {
+test("sw.js: CACHE_VERSION が v1.17.36 と完全一致すること", () => {
   const sw = fs.readFileSync(path.join(__dirname, "../sw.js"), "utf-8");
-  ok(sw.includes('const CACHE_VERSION = "v1.17.35";'), "sw.js CACHE_VERSION must be v1.17.35");
+  ok(sw.includes('const CACHE_VERSION = "v1.17.36";'), "sw.js CACHE_VERSION must be v1.17.36");
 });
 
-test("audio-engine.js: 診断情報 appVersion が APP_VERSION (1.17.35) を参照していること", () => {
+test("audio-engine.js: 診断情報 appVersion が APP_VERSION (1.17.36) を参照していること", () => {
   const ae = fs.readFileSync(path.join(__dirname, "../js/player/audio-engine.js"), "utf-8");
   ok(ae.includes('import { APP_VERSION } from "../version.js";'), "audio-engine must import APP_VERSION");
   ok(ae.includes("appVersion: APP_VERSION,"), "audio-engine appVersion must use APP_VERSION");

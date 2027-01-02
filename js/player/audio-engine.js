@@ -1296,7 +1296,33 @@ function startBackgroundDriveCache(trackId, t0, onDone = null) {
   activeBackgroundCacheController = controller;
   logPerfMark(trackId, "background_cache_started", t0);
 
-  cacheDriveTrackInBackground(trackId, { signal: controller.signal })
+  // 現在プロキシストリーミング再生中の曲自身をキャッシュする場合のみ、立ち上がり 3 秒間は
+  // ストリーミングバッファへ回線帯域を譲り、再生開始直後の音途切れ・バッファ枯渇を防ぐ。
+  // （次曲先行キャッシュ時は currentTrack.id !== trackId のため遅延なしで即開始）
+  const isStreamingSameTrack =
+    activePlaybackSession?.sourceType === "drive_proxy_stream" &&
+    appState.get().currentTrack?.id === trackId;
+
+  const waitHeadStart = isStreamingSameTrack
+    ? new Promise((resolve) => {
+        if (controller.signal.aborted) { resolve(); return; }
+        const timer = setTimeout(() => {
+          controller.signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, 3000);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+      })
+    : Promise.resolve();
+
+  waitHeadStart
+    .then(() => {
+      if (controller.signal.aborted) return;
+      return cacheDriveTrackInBackground(trackId, { signal: controller.signal });
+    })
     .then(() => {
       if (!controller.signal.aborted) {
         logPerfMark(trackId, "background_cache_completed", t0);
@@ -1316,6 +1342,9 @@ function startBackgroundDriveCache(trackId, t0, onDone = null) {
       }
     })
     .finally(() => {
+      if (controller.signal.aborted) {
+        backgroundCacheDoneCallbacks.delete(trackId);
+      }
       if (activeBackgroundCacheController === controller) {
         activeBackgroundCacheController = null;
         activeBackgroundCacheTrackId = null;

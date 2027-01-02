@@ -19,10 +19,10 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+  padding: calc(8px + env(safe-area-inset-top)) 16px 8px;
   background: var(--bg-glass);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
   border-bottom: 1px solid var(--border-glass);
   contain: layout style;
 }
@@ -32,11 +32,17 @@ body {
   border-bottom: 1px solid var(--border-glass);
 }
 
+/* 再生画面ではトップヘッダーを隠してフルスクリーンシート表示にする */
+body[data-route="player"] .app-header {
+  display: none;
+}
+
 .app-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 13px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.08em;
+  color: var(--fg-muted);
   /* 狭い iPhone ではタイトルが右側ピルを圧迫しないよう、必要時に縮める */
   flex: 0 1 auto;
   min-width: 0;
@@ -47,8 +53,9 @@ body {
 
 .status-pill {
   min-height: 22px;
-  padding: 2px 10px;
+  padding: 3px 10px;
   font-size: 11px;
+  font-weight: 600;
   color: var(--fg-muted);
   background: var(--bg-elev-2);
   border-radius: 999px;
@@ -59,6 +66,9 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 50vw;
+}
+.status-pill:empty {
+  display: none;
 }
 
 .status-pill.is-ok { color: var(--success); }
@@ -82,11 +92,12 @@ body {
 /* 統計データ取得中のバックグラウンド進捗（ヘッダー） */
 .stats-progress-pill {
   min-height: 22px;
-  padding: 2px 10px;
+  padding: 3px 10px;
   font-size: 11px;
+  font-weight: 600;
   color: var(--accent);
   background: var(--accent-soft);
-  border: 1px solid var(--accent);
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
   border-radius: 999px;
   white-space: nowrap;
   /* 長いラベル（"📊 集計中 (45/120)" など）が溢れないように */
@@ -94,14 +105,14 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   flex-shrink: 1;
+  cursor: pointer;
 }
 .stats-progress-pill[hidden] { display: none; }
 
 @media (max-width: 413px) {
-  /* 小型 iPhone (SE / Pro など) ではヘッダー全体を圧縮:
-     タイトル文字も少し小さくして、ピル領域を最大限確保する */
-  .app-header { padding: calc(10px + env(safe-area-inset-top)) 10px 10px; gap: 6px; }
-  .app-title { font-size: 14px; letter-spacing: 0.02em; }
+  /* 小型 iPhone (SE / Pro など) ではヘッダー全体を圧縮 */
+  .app-header { padding: calc(8px + env(safe-area-inset-top)) 12px 8px; gap: 6px; }
+  .app-title { font-size: 12px; letter-spacing: 0.06em; }
   .header-pills { gap: 4px; max-width: 70vw; }
   .status-pill { font-size: 10px; padding: 2px 8px; max-width: 45vw; }
   .stats-progress-pill { font-size: 10px; padding: 2px 8px; max-width: 40vw; }
@@ -112,36 +123,35 @@ body {
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 12px 14px 12px;
+  padding: 12px 16px 16px;
   overflow-y: auto;
   /* ボトムナビ + ミニプレイヤーの高さ分の余白 */
-  padding-bottom: calc(72px + 64px + env(safe-area-inset-bottom));
+  padding-bottom: calc(76px + 68px + env(safe-area-inset-bottom));
 }
 
 /*
-  再生画面ではミニプレイヤーを非表示にする (router が body[data-route="player"] を付与)。
-  ミニプレイヤー分の余白 (64px) も不要になるので padding-bottom を縮める。
-  これで再生速度 UI 等が画面外に押し出されたり、スクロールしてもミニプレイヤーの
-  後ろに隠れる現象を解消する。
+  再生画面ではミニプレイヤーとトップヘッダーを非表示にする (router が body[data-route="player"] を付与)。
+  safe-area-inset-top を確保しつつミニプレイヤー分の余白を縮める。
 */
 body[data-route="player"] .view-root {
-  padding-bottom: calc(64px + 16px + env(safe-area-inset-bottom));
+  padding-top: calc(10px + env(safe-area-inset-top));
+  padding-bottom: calc(68px + 16px + env(safe-area-inset-bottom));
 }
 
 .view-section {
-  margin-bottom: 16px;
+  margin-bottom: 18px;
 }
 
 .section-title {
   margin: 0 0 8px;
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--fg-muted);
 }
 
-/* ===== ボトムナビ ===== */
+/* ===== ボトムナビ（Apple Music / Frosted Glass Dock） ===== */
 .bottom-nav {
   position: fixed;
   bottom: 0;
@@ -150,19 +160,19 @@ body[data-route="player"] .view-root {
   z-index: 100;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
+  padding: 5px 6px calc(6px + env(safe-area-inset-bottom));
   background: var(--bg-glass);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
   border-top: 1px solid var(--border-glass);
-  box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.28);
   contain: layout style;
 }
 :root[data-theme="light"] .bottom-nav,
 :root[data-resolved-theme="light"] .bottom-nav {
   background: var(--bg-glass);
   border-top: 1px solid var(--border-glass);
-  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.05);
+  box-shadow: 0 -6px 24px rgba(15, 18, 28, 0.06);
 }
 
 .nav-item {
@@ -171,10 +181,11 @@ body[data-route="player"] .view-root {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  padding: 6px 0;
+  padding: 5px 0;
   font-size: 11px;
-  color: var(--fg-muted);
-  transition: color 0.15s;
+  color: var(--fg-dim);
+  border-radius: 12px;
+  transition: color 0.18s ease, transform 0.16s var(--ease-spring, ease);
 }
 
 .nav-item.is-active {
@@ -185,33 +196,34 @@ body[data-route="player"] .view-root {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
+  width: 26px;
   height: 24px;
-  margin-bottom: 2px;
+  margin-bottom: 1px;
 }
 
 .nav-ic {
   width: 22px;
   height: 22px;
   fill: currentColor;
-  transition: transform 0.15s ease, fill 0.15s ease;
+  transition: transform 0.18s var(--ease-spring, ease), fill 0.18s ease;
 }
 
 .nav-item:active .nav-ic {
-  transform: scale(0.92);
+  transform: scale(0.88);
 }
 
 .nav-item.is-active .nav-ic {
   fill: var(--accent);
+  transform: translateY(-0.5px);
 }
 
 .nav-label {
   font-size: 10px;
-  font-weight: 500;
+  font-weight: 600;
   letter-spacing: -0.01em;
 }
 
-/* ===== ミニプレイヤー ===== */
+/* ===== ミニプレイヤー（フローティング・アクリルガラスカプセル） ===== */
 .mini-player {
   position: fixed;
   left: 10px;
@@ -219,27 +231,27 @@ body[data-route="player"] .view-root {
   bottom: calc(64px + env(safe-area-inset-bottom));
   z-index: 90;
   display: grid;
-  grid-template-columns: 48px 1fr auto;
+  grid-template-columns: 46px 1fr auto;
   align-items: center;
   gap: 12px;
-  padding: 8px 12px 10px;
-  background: var(--bg-glass);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  padding: 7px 10px 9px 9px;
+  background: var(--bg-glass-strong, var(--bg-glass));
+  backdrop-filter: blur(30px) saturate(200%);
+  -webkit-backdrop-filter: blur(30px) saturate(200%);
   border: 1px solid var(--border-glass);
-  border-radius: 16px;
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.25);
+  border-radius: 18px;
+  box-shadow: inset 0 1px 0 var(--glass-rim, rgba(255,255,255,0.12)), 0 14px 36px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.18);
   overflow: hidden;
   cursor: pointer;
   user-select: none;
-  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease;
+  transition: transform 0.2s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)), box-shadow 0.2s ease;
   contain: layout style;
 }
 :root[data-theme="light"] .mini-player,
 :root[data-resolved-theme="light"] .mini-player {
-  background: var(--bg-glass);
+  background: var(--bg-glass-strong, var(--bg-glass));
   border: 1px solid var(--border-glass);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.10), 0 2px 6px rgba(0, 0, 0, 0.04);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 12px 32px rgba(15, 18, 28, 0.11), 0 2px 6px rgba(15, 18, 28, 0.05);
 }
 
 .mini-player:active {
@@ -249,23 +261,27 @@ body[data-route="player"] .view-root {
 .mini-progress-track {
   position: absolute;
   bottom: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
+  left: 10px;
+  right: 10px;
+  height: 2.5px;
+  border-radius: 999px;
+  overflow: hidden;
   background: rgba(255, 255, 255, 0.10);
   pointer-events: none;
 }
 
 :root[data-theme="light"] .mini-progress-track,
 :root[data-resolved-theme="light"] .mini-progress-track {
-  background: rgba(0, 0, 0, 0.08);
+  background: rgba(15, 15, 25, 0.08);
 }
 
 .mini-progress-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
   background: var(--accent-gradient);
-  transition: width 0.1s linear;
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
 }
 
 /* HTML の hidden 属性を尊重（display: grid に上書きされないように） */
@@ -274,21 +290,19 @@ body[data-route="player"] .view-root {
 }
 
 /*
-  再生画面ではミニプレイヤーを常に非表示にする (フルプレイヤーの下部に
-  再生速度・ピッチ維持等の UI を表示するための領域を確保するため)。
-  JS の hidden 制御と二重にすることでルート切替直後の表示フラッシュも防ぐ。
+  再生画面ではミニプレイヤーを常に非表示にする
 */
 body[data-route="player"] .mini-player {
   display: none !important;
 }
 
 .mini-art {
-  width: 48px;
-  height: 48px;
-  border-radius: 8px;
-  background: var(--bg-elev);
+  width: 46px;
+  height: 46px;
+  border-radius: 11px;
+  background: var(--bg-elev-2);
   object-fit: cover;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
 }
 .mini-art:not([src]),
 .mini-art[src=""] {
@@ -439,18 +453,21 @@ body[data-route="player"] .mini-player {
 }
 
 .toast {
-  padding: 8px 14px;
-  background: var(--bg-elev-2);
+  padding: 9px 16px;
+  background: var(--bg-glass-strong, var(--bg-elev-2));
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
   color: var(--fg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
   box-shadow: var(--shadow);
   font-size: 13px;
+  font-weight: 500;
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  animation: toast-in 0.2s ease;
+  gap: 10px;
+  animation: toast-in 0.22s var(--ease-spring, ease);
 }
 
 .toast.is-err { border-color: var(--danger); }
@@ -458,8 +475,8 @@ body[data-route="player"] .mini-player {
 .toast.is-warn { border-color: var(--warning); }
 
 .toast-action-btn {
-  padding: 4px 10px;
-  border-radius: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
   background: var(--accent-btn-bg, var(--accent));
   color: #fff;
   font-size: 12px;
@@ -468,11 +485,11 @@ body[data-route="player"] .mini-player {
 }
 
 @keyframes toast-in {
-  from { transform: translateY(8px); opacity: 0; }
-  to   { transform: translateY(0); opacity: 1; }
+  from { transform: translateY(10px) scale(0.97); opacity: 0; }
+  to   { transform: translateY(0) scale(1); opacity: 1; }
 }
 
-/* ===== モーダル ===== */
+/* ===== モーダル（フロスト・インセットカード） ===== */
 .modal-root {
   position: fixed;
   inset: 0;
@@ -480,15 +497,16 @@ body[data-route="player"] .mini-player {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.55);
+  background: rgba(8, 8, 12, 0.48);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   padding: 16px;
 }
 
 /*
   HTML の hidden 属性を尊重する（display: flex に上書きされないように）。
   これが無いと .modal-root が常に全画面を覆い、iOS の座標ベースの
-  タップヒットテストで全てのタップを吸い込んでしまう（実機でタップが
-  効かないバグの原因になる）。
+  タップヒットテストで全てのタップを吸い込んでしまう。
 */
 .modal-root[hidden] {
   display: none;
@@ -500,11 +518,19 @@ body[data-route="player"] .mini-player {
   max-width: 440px;
   max-height: 90vh;
   overflow-y: auto;
-  padding: 18px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: var(--shadow);
+  padding: 20px;
+  background: var(--bg-drawer, var(--bg-elev));
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid var(--border-glass);
+  border-radius: 22px;
+  box-shadow: inset 0 1px 0 var(--glass-rim, rgba(255,255,255,0.12)), var(--shadow);
+  animation: modalSheetIn 0.22s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+@keyframes modalSheetIn {
+  from { transform: translateY(12px) scale(0.97); opacity: 0; }
+  to   { transform: translateY(0) scale(1); opacity: 1; }
 }
 
 .modal.modal--wide {
@@ -512,8 +538,10 @@ body[data-route="player"] .mini-player {
 }
 
 .modal h2 {
-  margin: 0 0 10px;
-  font-size: 16px;
+  margin: 0 0 12px;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
 }
 
 .modal .modal-row {
@@ -533,32 +561,35 @@ body[data-route="player"] .mini-player {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 14px;
 }
 
 .btn {
-  padding: 8px 14px;
-  border-radius: 8px;
+  padding: 8px 15px;
+  border-radius: 11px;
   border: 1px solid var(--border);
   background: var(--bg-elev-2);
   color: var(--fg);
   font-size: 13px;
+  font-weight: 600;
+  transition: transform 0.14s var(--ease-spring, ease), background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
 }
 
-.btn:hover { background: var(--bg-elev); }
+.btn:hover { background: var(--bg-elev-3, var(--bg-elev)); }
+.btn:active:not(:disabled) { transform: scale(0.96); }
 .btn.primary {
   background: var(--accent-btn-bg, var(--accent));
   border-color: var(--accent-btn-bg, var(--accent));
   color: #fff;
 }
-.btn.primary:hover { filter: brightness(1.05); }
+.btn.primary:hover { filter: brightness(1.06); }
 .btn.danger {
   background: var(--danger);
   border-color: var(--danger);
   color: #fff;
 }
 .btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 

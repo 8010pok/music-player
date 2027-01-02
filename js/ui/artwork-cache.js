@@ -14,8 +14,11 @@
 const idToUrl = new Map();
 const brokenAttempts = new Map();
 // 大きな Base64 Data URL を軽量な blob: Object URL に1回だけ変換キャッシュし、
-// 一覧描画 (innerHTML) 時の数十MB文字列生成・HTMLパース負荷を劇的に削減する
+// 一覧描画 (innerHTML) 時の数十MB文字列生成・HTMLパース負荷を劇的に削減する。
+// 同一アルバム内の複数曲が同じジャケット Base64 を持つ場合は fingerprint 単位で
+// 1つの Blob URL を参照カウント共有し、重複デコードとメモリ消費を排除する。
 const idToFastDataUrl = new Map(); // id -> { fp: string, url: string }
+const fpToFastEntry = new Map();   // fp -> { url: string, ids: Set<string> }
 
 function dataUrlFingerprint(dataUrl) {
   const len = dataUrl.length;
@@ -29,12 +32,34 @@ function decodeBase64DataUrlToBlob(dataUrl) {
   const mimeMatch = header.match(/^data:([^;]+);base64/i);
   if (!mimeMatch) return null;
   try {
-    const bin = atob(dataUrl.slice(commaIdx + 1));
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const b64 = dataUrl.slice(commaIdx + 1);
+    let bytes;
+    if (typeof Uint8Array !== "undefined" && typeof Uint8Array.fromBase64 === "function") {
+      bytes = Uint8Array.fromBase64(b64);
+    } else {
+      const bin = atob(b64);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    }
     return new Blob([bytes], { type: mimeMatch[1] });
   } catch {
     return null;
+  }
+}
+
+function detachFastEntryForId(id) {
+  const fast = idToFastDataUrl.get(id);
+  if (!fast) return;
+  idToFastDataUrl.delete(id);
+  const shared = fpToFastEntry.get(fast.fp);
+  if (shared) {
+    shared.ids.delete(id);
+    if (shared.ids.size === 0) {
+      fpToFastEntry.delete(fast.fp);
+      try { URL.revokeObjectURL(shared.url); } catch {}
+    }
+  } else {
+    try { URL.revokeObjectURL(fast.url); } catch {}
   }
 }
 
@@ -82,6 +107,7 @@ export function getArtworkUrl(track) {
  * 一覧・グリッド描画専用の超軽量アートワーク URL 取得。
  * - 数十KBの Base64 artworkDataUrl を初回のみ短い blob: URL に変換・キャッシュし、
  *   画面切替・リスト描画時の HTML 文字列サイズとメモリコピーを 100 分の 1 以下に抑える。
+ * - 同一ジャケット (fingerprint 一致) のトラック群はデコード結果の blob: URL を共有する。
  * - Blob / URL.createObjectURL が使えない環境では getArtworkUrl にフォールバック。
  *
  * @param {object} track
@@ -90,6 +116,7 @@ export function getArtworkUrl(track) {
 export function getFastArtworkUrl(track) {
   if (!track || !track.id) return null;
   if (brokenAttempts.has(track.id)) return null;
+  const canDecodeBase64 = typeof atob === "function" || (typeof Uint8Array !== "undefined" && typeof Uint8Array.fromBase64 === "function");
   if (
     track.artworkDataUrl &&
     typeof track.artworkDataUrl === "string" &&
@@ -97,7 +124,7 @@ export function getFastArtworkUrl(track) {
     typeof URL !== "undefined" &&
     typeof URL.createObjectURL === "function" &&
     typeof Blob !== "undefined" &&
-    typeof atob === "function"
+    canDecodeBase64
   ) {
     const fp = dataUrlFingerprint(track.artworkDataUrl);
     const cached = idToFastDataUrl.get(track.id);
@@ -105,13 +132,19 @@ export function getFastArtworkUrl(track) {
       return cached.url;
     }
     if (cached) {
-      try { URL.revokeObjectURL(cached.url); } catch {}
-      idToFastDataUrl.delete(track.id);
+      detachFastEntryForId(track.id);
+    }
+    const existingShared = fpToFastEntry.get(fp);
+    if (existingShared) {
+      existingShared.ids.add(track.id);
+      idToFastDataUrl.set(track.id, { fp, url: existingShared.url });
+      return existingShared.url;
     }
     const blob = decodeBase64DataUrlToBlob(track.artworkDataUrl);
     if (blob && blob.size >= 8) {
       try {
         const objUrl = URL.createObjectURL(blob);
+        fpToFastEntry.set(fp, { url: objUrl, ids: new Set([track.id]) });
         idToFastDataUrl.set(track.id, { fp, url: objUrl });
         return objUrl;
       } catch {}
@@ -133,11 +166,7 @@ export function markArtworkBroken(id) {
     try { URL.revokeObjectURL(u); } catch {}
     idToUrl.delete(id);
   }
-  const fast = idToFastDataUrl.get(id);
-  if (fast) {
-    try { URL.revokeObjectURL(fast.url); } catch {}
-    idToFastDataUrl.delete(id);
-  }
+  detachFastEntryForId(id);
 }
 
 /**
@@ -151,11 +180,7 @@ export function releaseArtwork(id) {
     try { URL.revokeObjectURL(u); } catch {}
     idToUrl.delete(id);
   }
-  const fast = idToFastDataUrl.get(id);
-  if (fast) {
-    try { URL.revokeObjectURL(fast.url); } catch {}
-    idToFastDataUrl.delete(id);
-  }
+  detachFastEntryForId(id);
 }
 
 /**
@@ -170,8 +195,16 @@ export function releaseAllArtwork() {
     try { URL.revokeObjectURL(u); } catch {}
   }
   idToUrl.clear();
+  const revokedUrls = new Set();
+  for (const entry of fpToFastEntry.values()) {
+    revokedUrls.add(entry.url);
+    try { URL.revokeObjectURL(entry.url); } catch {}
+  }
+  fpToFastEntry.clear();
   for (const fast of idToFastDataUrl.values()) {
-    try { URL.revokeObjectURL(fast.url); } catch {}
+    if (!revokedUrls.has(fast.url)) {
+      try { URL.revokeObjectURL(fast.url); } catch {}
+    }
   }
   idToFastDataUrl.clear();
 }

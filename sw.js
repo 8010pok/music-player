@@ -7,7 +7,7 @@
  * バージョンを上げると古いキャッシュは破棄される。
  */
 
-const CACHE_VERSION = "v1.17.35";
+const CACHE_VERSION = "v1.17.36";
 const STATIC_CACHE = `static-${CACHE_VERSION}`;
 const API_CACHE = `api-${CACHE_VERSION}`;
 const IMG_CACHE = `img-${CACHE_VERSION}`;
@@ -86,6 +86,7 @@ const PRECACHE_URLS = [
   "./js/ui/view-playlist.js",
   "./js/ui/view-playlist-add.js",
   "./js/ui/view-home.js",
+  "./js/ui/view-stats.js",
   "./js/ui/view-settings.js",
   "./js/ui/mini-player.js",
   "./js/ui/youtube-modal.js",

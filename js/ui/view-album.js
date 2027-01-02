@@ -454,35 +454,43 @@ function render(alb, relatedAlbums = []) {
           <svg class="ic" viewBox="0 0 24 24"><path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
           <span>シャッフル</span>
         </button>
-        ${alb.tracks.some((t) => (t.source === "gdrive" || (t.id && t.id.startsWith("gd-"))) && !t.cached)
-          ? `<button class="album-action-btn secondary" id="btn-album-cache-all" title="未キャッシュの曲を一括オフライン保存">
-              <svg class="ic" viewBox="0 0 24 24"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/></svg>
-              <span id="album-cache-btn-text">一括保存 (${alb.tracks.filter((t) => (t.source === "gdrive" || (t.id && t.id.startsWith("gd-"))) && !t.cached).length})</span>
-            </button>`
-          : ""
-        }
-        <button class="album-action-btn secondary" id="btn-album-add-drive" title="Google Drive から曲を追加（元のアルバムタグ・フォルダ名を保護）">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
-          <span>Driveから追加</span>
-        </button>
-        <button class="album-action-btn secondary" id="btn-album-repair-placement" title="音源の埋め込みタグ・Driveの元フォルダから混ざった曲を元のアルバムへ戻す（曲は削除されません）">
-          <span>🔧 元のアルバムへ戻す</span>
-        </button>
-        <button class="album-action-btn secondary" id="btn-album-edit" title="アルバム全体の情報・収録曲を一括編集">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34a.9959.9959 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
-          <span>一括編集</span>
-        </button>
-        <button class="album-action-btn secondary" id="btn-album-fetch-art" title="アルバムのジャケット画像のみを高画質検索・差し替え">
-          <span>🖼️ 画像変更</span>
-        </button>
-        <button class="album-action-btn secondary ${isSelectMode ? "is-active" : ""}" id="btn-album-select-mode" title="アルバム内の任意の曲を選択して一括編集（別アルバムへ分割など）">
-          <span>${isSelectMode ? "✕ 選択終了" : "☑️ 曲を選択"}</span>
-        </button>
-        <button class="album-action-btn secondary danger" id="btn-album-delete" title="アルバムを削除" style="color: #ff453a;">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
-          <span>削除</span>
-        </button>
       </div>
+
+      <details class="album-tools-drawer" ${isSelectMode ? "open" : ""}>
+        <summary class="album-tools-summary">
+          <span>⋯ アルバムを編集・管理</span>
+        </summary>
+        <div class="album-tools-grid">
+          ${alb.tracks.some((t) => (t.source === "gdrive" || (t.id && t.id.startsWith("gd-"))) && !t.cached)
+            ? `<button class="album-action-btn secondary is-compact" id="btn-album-cache-all" title="未キャッシュの曲を一括オフライン保存">
+                <svg class="ic" viewBox="0 0 24 24"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/></svg>
+                <span id="album-cache-btn-text">一括保存 (${alb.tracks.filter((t) => (t.source === "gdrive" || (t.id && t.id.startsWith("gd-"))) && !t.cached).length})</span>
+              </button>`
+            : ""
+          }
+          <button class="album-action-btn secondary is-compact" id="btn-album-edit" title="アルバム全体の情報・収録曲を一括編集">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34a.9959.9959 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+            <span>一括編集</span>
+          </button>
+          <button class="album-action-btn secondary is-compact" id="btn-album-fetch-art" title="アルバムのジャケット画像のみを高画質検索・差し替え">
+            <span>🖼️ 画像変更</span>
+          </button>
+          <button class="album-action-btn secondary is-compact ${isSelectMode ? "is-active" : ""}" id="btn-album-select-mode" title="アルバム内の任意の曲を選択して一括編集（別アルバムへ分割など）">
+            <span>${isSelectMode ? "✕ 選択終了" : "☑️ 曲を選択"}</span>
+          </button>
+          <button class="album-action-btn secondary is-compact" id="btn-album-add-drive" title="Google Drive から曲を追加（元のアルバムタグ・フォルダ名を保護）">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
+            <span>Driveから追加</span>
+          </button>
+          <button class="album-action-btn secondary is-compact" id="btn-album-repair-placement" title="音源の埋め込みタグ・Driveの元フォルダから混ざった曲を元のアルバムへ戻す（曲は削除されません）">
+            <span>🔧 元のアルバムへ戻す</span>
+          </button>
+          <button class="album-action-btn secondary is-compact danger" id="btn-album-delete" title="アルバムを削除" style="color: var(--danger);">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
+            <span>削除</span>
+          </button>
+        </div>
+      </details>
 
       <!-- アルバム内複数曲選択・一括操作バー -->
       <div class="bulk-edit-bar" id="album-bulk-bar" ${isSelectMode ? "" : "hidden"}>

@@ -26,7 +26,7 @@ import { getSimilarArtists, getArtistInfo, getAlbumInfo, getTopTracks } from "..
 import { cached, ckey } from "../lastfm/stats-cache.js";
 import { getPublic } from "../store/settings.js";
 import { toast, escapeHtml, escapeAttr, openModal } from "./components.js";
-import { getCurrentState, updateCurrentState } from "../router.js";
+import { back, getBackLabel, getCurrentState, updateCurrentState } from "../router.js";
 
 // escapeHtml=テキストノード用、escapeAttr=属性値用（どちらも components.js で null-safe）
 
@@ -143,6 +143,10 @@ export async function mount(root) {
     });
   });
 
+  if (refs.backBtn) {
+    refs.backBtn.addEventListener("click", () => back("home"));
+  }
+
   // 手動更新ボタン
   refs.refreshBtn.addEventListener("click", async () => {
     // オフライン時は即座にフィードバックを返す。
@@ -254,13 +258,15 @@ export async function mount(root) {
 /* ============ レイアウト ============ */
 
 function render() {
-  // currentTab はモジュールスコープで保持されるため、画面遷移を跨いで戻った
-  // ときも前回のタブが active として復元される。
-  // ※ 以前は `is-active` がダッシュボードにハードコードされており、戻った
-  //   ときに「コンテンツは時間タブ、ハイライトはダッシュボード」という
-  //   食い違いが発生していた。
+  const backLabel = getBackLabel("ホーム");
   return `
     <section class="stats-view">
+      <div class="album-detail-nav" style="margin-bottom: 10px;">
+        <button type="button" class="album-nav-back-btn" id="btn-stats-back" title="${escapeAttr(backLabel)}へ戻る">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+          <span>${escapeHtml(backLabel)}</span>
+        </button>
+      </div>
       <div class="stats-header">
         <div class="stats-tabs">
           ${MAIN_TABS.map((t) => `<button class="stats-tab ${t.value === currentTab ? "is-active" : ""}" data-tab="${t.value}">${escapeHtml(t.label)}</button>`).join("")}
@@ -277,6 +283,7 @@ function render() {
 
 function collectRefs(root) {
   return {
+    backBtn: root.querySelector("#btn-stats-back"),
     tabs: Array.from(root.querySelectorAll(".stats-tab")),
     tabContent: root.querySelector("#stats-tab-content"),
     refreshBtn: root.querySelector("#stats-refresh-btn"),
